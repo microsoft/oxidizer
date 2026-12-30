@@ -43,19 +43,21 @@ type FailPredicate<K, V> = Box<dyn Fn(&CacheOp<K, V>) -> bool + Send + Sync>;
 ///
 /// # Examples
 ///
-/// ```no_run
+/// ```
+/// # fn main() -> Result<(), cachet_tier::Error> {
+/// # #[cfg(feature = "test-util")]
+/// # return futures::executor::block_on(async {
 /// use cachet_tier::{CacheEntry, CacheOp, CacheTier, MockCache};
 ///
-/// # async fn example() {
 /// let cache = MockCache::<String, i32>::new();
 ///
 /// // Insert and retrieve
-/// cache
-///     .insert("key".to_string(), CacheEntry::new(42))
-///     .await
-///     .unwrap();
-/// let value = cache.get(&"key".to_string()).await.unwrap();
-/// assert_eq!(*value.unwrap().value(), 42);
+/// cache.insert("key".to_string(), CacheEntry::new(42)).await?;
+/// let value = cache.get(&"key".to_string()).await?;
+/// let Some(value) = value else {
+///     panic!("the inserted value must remain in the cache");
+/// };
+/// assert_eq!(*value.value(), 42);
 ///
 /// // Verify operations
 /// assert_eq!(
@@ -68,15 +70,21 @@ type FailPredicate<K, V> = Box<dyn Fn(&CacheOp<K, V>) -> bool + Send + Sync>;
 ///         CacheOp::Get("key".to_string()),
 ///     ]
 /// );
+/// # Ok(())
+/// # });
+/// # #[cfg(not(feature = "test-util"))]
+/// # Ok(())
 /// # }
 /// ```
 ///
 /// # Failure Injection
 ///
-/// ```no_run
+/// ```
+/// # fn main() -> Result<(), cachet_tier::Error> {
+/// # #[cfg(feature = "test-util")]
+/// # return futures::executor::block_on(async {
 /// use cachet_tier::{MockCache, CacheOp, CacheTier, CacheEntry};
 ///
-/// # async fn example() {
 /// let cache: MockCache<String, i32> = MockCache::new();
 ///
 /// // Fail all get operations
@@ -87,6 +95,10 @@ type FailPredicate<K, V> = Box<dyn Fn(&CacheOp<K, V>) -> bool + Send + Sync>;
 /// cache.fail_when(|op| matches!(op, CacheOp::Get(k) if k == "forbidden"));
 /// assert!(cache.get(&"forbidden".to_string()).await.is_err());
 /// assert!(cache.get(&"allowed".to_string()).await.is_ok());
+/// # Ok(())
+/// # });
+/// # #[cfg(not(feature = "test-util"))]
+/// # Ok(())
 /// # }
 /// ```
 pub struct MockCache<K, V> {
@@ -177,6 +189,8 @@ where
     /// # Examples
     ///
     /// ```
+    /// # fn main() {
+    /// # #[cfg(feature = "test-util")] {
     /// use cachet_tier::{MockCache, CacheOp};
     ///
     /// let cache: MockCache<String, i32> = MockCache::new();
@@ -189,6 +203,8 @@ where
     ///
     /// // Fail gets for a specific key
     /// cache.fail_when(|op| matches!(op, CacheOp::Get(k) if k.as_str() == "bad_key"));
+    /// # }
+    /// # }
     /// ```
     pub fn fail_when<F>(&self, predicate: F)
     where

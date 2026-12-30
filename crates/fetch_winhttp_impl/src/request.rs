@@ -667,8 +667,8 @@ mod tests {
     use crate::error::{WinHttpError, WinHttpOperation};
     use crate::handle::{ConnectHandle, RequestHandle};
     use crate::mocks::{
-        CONNECT, CloseCounts, REQUEST, SESSION, closing, complete, complete_request_error, context_pointer, drive, installed_context,
-        installed_context_value, raw_handle, session, status_info_len,
+        CONNECT, CloseCounts, ContextRegistry, REQUEST, SESSION, closing, complete, complete_request_error, drive, installed_context_value,
+        raw_handle, session, status_info_len,
     };
     use crate::operation::{ContextInstallation, ContextPool};
 
@@ -1616,6 +1616,7 @@ mod tests {
         // none; and the pipeline borrows the context only sharedly.
         unsafe {
             complete(
+                &record.registry,
                 context,
                 WINHTTP_CALLBACK_STATUS_WRITE_COMPLETE,
                 (&raw mut written).cast(),
@@ -1641,7 +1642,7 @@ mod tests {
         // in flight and none can follow; and nothing borrowed the context
         // exclusively. The pointer is not used again.
         unsafe {
-            closing(context);
+            closing(&record.registry, context);
         }
         drop(session);
 
@@ -1886,7 +1887,7 @@ mod tests {
         // pipeline borrows the context only sharedly; and the pointer is not
         // used again.
         unsafe {
-            closing(recorded_context(&record));
+            closing(&record.registry, recorded_context(&record));
         }
 
         assert_eq!(contexts.lock().unwrap().len(), 0);
@@ -1959,7 +1960,7 @@ mod tests {
         // pipeline borrows the context only sharedly; and the pointer is not
         // used again.
         unsafe {
-            closing(recorded_context(&record));
+            closing(&record.registry, recorded_context(&record));
         }
 
         assert_eq!(contexts.lock().unwrap().len(), 0);
@@ -2036,7 +2037,7 @@ mod tests {
         // pipeline borrows the context only sharedly; and the pointer is not
         // used again.
         unsafe {
-            closing(recorded_context(&record));
+            closing(&record.registry, recorded_context(&record));
         }
 
         assert_eq!(contexts.lock().unwrap().len(), 0);
@@ -2089,7 +2090,7 @@ mod tests {
         // pipeline borrows the context only sharedly; and the pointer is not
         // used again.
         unsafe {
-            closing(recorded_context(&record));
+            closing(&record.registry, recorded_context(&record));
         }
         drop(session);
 
@@ -2351,6 +2352,11 @@ mod tests {
 
     #[derive(Default)]
     struct LifecycleRecord {
+        /// Connects the facade, `installed_context_value`, `recorded_context`,
+        /// completion helpers, and terminal `closing` through one lifecycle's
+        /// retained records. `lifecycle_bindings` must clone this registry into
+        /// `BindingsFacade::mock_with_registry`.
+        registry: ContextRegistry,
         connect: Mutex<Option<(String, u16)>>,
         open_request: Mutex<Option<(String, String, u32)>>,
         options: Mutex<Vec<(u32, Vec<u8>)>>,
@@ -2426,7 +2432,7 @@ mod tests {
             // the guard, is dropped above, so nothing is in flight and nothing
             // can follow; and the pipeline borrows the context only sharedly.
             unsafe {
-                closing(recorded_context(&record));
+                closing(&record.registry, recorded_context(&record));
             }
         }
 
@@ -2493,7 +2499,7 @@ mod tests {
                 // The context is registered where its installation is observed.
                 // Registering it at delivery instead would admit every address
                 // the harness could name and cost the record its purpose.
-                let context = installed_context_value(usize::from_ne_bytes(value.try_into().unwrap()));
+                let context = installed_context_value(&option_record.registry, usize::from_ne_bytes(value.try_into().unwrap()));
                 option_record.installed_context.store(context.addr(), Ordering::SeqCst);
             }
             Ok(())
@@ -2528,6 +2534,7 @@ mod tests {
                 // zero length states.
                 unsafe {
                     complete(
+                        &send_record.registry,
                         recorded_context(&send_record),
                         WINHTTP_CALLBACK_STATUS_CONNECTING_TO_SERVER,
                         std::ptr::null_mut(),
@@ -2544,11 +2551,12 @@ mod tests {
                 // itself. The script (`lifecycle_bindings`) establishes all of
                 // them.
                 unsafe {
-                    complete_request_error(recorded_context(&send_record), 12030);
+                    complete_request_error(&send_record.registry, recorded_context(&send_record), 12030);
                 }
             } else if send_config.defer_send_completion {
                 return Ok(());
             } else if send_config.complete_send_on_foreign_thread {
+                let registry = send_record.registry.clone();
                 thread::spawn(move || {
                     // SAFETY: complete requires an installed, not-yet-reclaimed
                     // context, a payload matching the notification, no
@@ -2561,7 +2569,8 @@ mod tests {
                     // carries no payload.
                     unsafe {
                         complete(
-                            context_pointer(context),
+                            &registry,
+                            registry.context_pointer(context),
                             WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,
                             std::ptr::null_mut(),
                             0,
@@ -2575,6 +2584,7 @@ mod tests {
                 // this one runs on the submitting thread itself.
                 unsafe {
                     complete(
+                        &send_record.registry,
                         recorded_context(&send_record),
                         WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,
                         std::ptr::null_mut(),
@@ -2633,7 +2643,7 @@ mod tests {
                 // itself. The script (`lifecycle_bindings`) establishes all of
                 // them.
                 unsafe {
-                    complete_request_error(context, 12030);
+                    complete_request_error(&write_record.registry, context, 12030);
                 }
             } else {
                 let mut written = write_config.max_write_completion.map_or(len, |maximum| maximum.min(len));
@@ -2651,6 +2661,7 @@ mod tests {
                 // outlives the call and nothing else can reach.
                 unsafe {
                     complete(
+                        &write_record.registry,
                         context,
                         WINHTTP_CALLBACK_STATUS_WRITE_COMPLETE,
                         (&raw mut written).cast(),
@@ -2696,7 +2707,7 @@ mod tests {
                 // itself. The script (`lifecycle_bindings`) establishes all of
                 // them.
                 unsafe {
-                    complete_request_error(context, 12175);
+                    complete_request_error(&receive_record.registry, context, 12175);
                 }
             } else {
                 // SAFETY: complete requires an installed, not-yet-reclaimed
@@ -2706,7 +2717,13 @@ mod tests {
                 // (`lifecycle_bindings`) establishes all of them, and a
                 // headers-available completion carries no payload.
                 unsafe {
-                    complete(context, WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE, std::ptr::null_mut(), 0);
+                    complete(
+                        &receive_record.registry,
+                        context,
+                        WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,
+                        std::ptr::null_mut(),
+                        0,
+                    );
                 }
             }
             Ok(())
@@ -2775,9 +2792,10 @@ mod tests {
             Ok(())
         });
 
+        let registry = record.registry.clone();
         drop((config, record));
 
-        BindingsFacade::mock(Arc::new(bindings))
+        BindingsFacade::mock_with_registry(Arc::new(bindings), registry)
     }
 
     fn write_utf16_query(units: &[u16], buffer: Option<NonNull<u8>>, byte_len: &mut u32) -> crate::error::Result<()> {
@@ -2864,6 +2882,7 @@ mod tests {
         let control = ClockControl::new();
         let clock = control.to_clock();
         let closes = Arc::new(CloseCounts::default());
+        let registry = ContextRegistry::new();
         let mut request_bindings = MockBindings::new();
         let context_counts = Arc::clone(&closes);
         request_bindings
@@ -2875,11 +2894,14 @@ mod tests {
                     && usize::from_ne_bytes(value.try_into().unwrap()) != 0
             })
             .once()
-            .returning(move |_, _, value| {
-                context_counts
-                    .context
-                    .store(usize::from_ne_bytes(value.try_into().unwrap()), Ordering::SeqCst);
-                Ok(())
+            .returning({
+                let registry = registry.clone();
+                move |_, _, value| {
+                    let value = usize::from_ne_bytes(value.try_into().unwrap());
+                    installed_context_value(&registry, value);
+                    context_counts.context.store(value, Ordering::SeqCst);
+                    Ok(())
+                }
             });
         request_bindings.expect_send_request().once().returning(|_, _, _, _| Ok(()));
         let request_counts = Arc::clone(&closes);
@@ -2887,25 +2909,28 @@ mod tests {
             .expect_close_handle()
             .withf(|handle| handle.as_ptr().addr() == REQUEST)
             .once()
-            .returning(move |_| {
-                request_counts.request.fetch_add(1, Ordering::SeqCst);
-                // SAFETY: closing requires an installed, not-yet-reclaimed
-                // context, no overlapping notification, no outstanding
-                // exclusive borrow, and no dereference of the pointer or of a
-                // guard holding it afterwards. The context was registered when
-                // the test read it from the guard, and no earlier notification
-                // reclaimed it; the future that owned the pending operation is
-                // dropped before this close, so no notification is in flight
-                // and the mock raises none after this one; the test borrows the
-                // context only sharedly; and the only step left is the
-                // remainder of `RequestGuard::drop`, which releases the request
-                // handle without reaching the context.
-                unsafe {
-                    closing(context_pointer(request_counts.context.load(Ordering::SeqCst)));
+            .returning({
+                let registry = registry.clone();
+                move |_| {
+                    request_counts.request.fetch_add(1, Ordering::SeqCst);
+                    // SAFETY: closing requires an installed, not-yet-reclaimed
+                    // context, no overlapping notification, no outstanding
+                    // exclusive borrow, and no dereference of the pointer or of a
+                    // guard holding it afterwards. The context was registered when
+                    // the test read it from the guard, and no earlier notification
+                    // reclaimed it; the future that owned the pending operation is
+                    // dropped before this close, so no notification is in flight
+                    // and the mock raises none after this one; the test borrows the
+                    // context only sharedly; and the only step left is the
+                    // remainder of `RequestGuard::drop`, which releases the request
+                    // handle without reaching the context.
+                    unsafe {
+                        closing(&registry, registry.context_pointer(request_counts.context.load(Ordering::SeqCst)));
+                    }
+                    Ok(())
                 }
-                Ok(())
             });
-        let request_facade = BindingsFacade::mock(Arc::new(request_bindings));
+        let request_facade = BindingsFacade::mock_with_registry(Arc::new(request_bindings), registry.clone());
 
         let mut parent_bindings = MockBindings::new();
         let parent_counts = Arc::clone(&closes);
@@ -2930,7 +2955,7 @@ mod tests {
         )
         .install()
         .unwrap();
-        let context = installed_context(&guard);
+        let context = registry.installed_context(&guard);
         let headers = U16CString::from_str("").unwrap();
         let mut future = Box::pin(send_request_headers(
             &mut guard,
@@ -2954,7 +2979,13 @@ mod tests {
         // borrows the context only sharedly; and a connect-progress
         // notification carries no payload.
         unsafe {
-            complete(context, WINHTTP_CALLBACK_STATUS_CONNECTING_TO_SERVER, std::ptr::null_mut(), 0);
+            complete(
+                &registry,
+                context,
+                WINHTTP_CALLBACK_STATUS_CONNECTING_TO_SERVER,
+                std::ptr::null_mut(),
+                0,
+            );
         }
         control.advance(Duration::from_secs(1));
         let Poll::Ready(Err((error, state))) = future.as_mut().poll(&mut cx) else {
@@ -2976,6 +3007,6 @@ mod tests {
 
     /// Reads the context pointer the lifecycle mock recorded at installation.
     fn recorded_context(record: &LifecycleRecord) -> *mut crate::context::RequestContext {
-        context_pointer(record.installed_context.load(Ordering::SeqCst))
+        record.registry.context_pointer(record.installed_context.load(Ordering::SeqCst))
     }
 }

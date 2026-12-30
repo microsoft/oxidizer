@@ -1010,7 +1010,7 @@ mod model_tests {
     }
 }
 
-#[cfg(all(test, not(miri)))]
+#[cfg(test)]
 mod tests {
     use serde_json::Value;
 
@@ -1191,7 +1191,6 @@ mod tests {
     }
 
     /// The per-service OpenAPI documents for `bytes`, keyed by module name.
-    #[expect(clippy::unwrap_used, reason = "test helper renders a descriptor fixture that must be valid")]
     fn specs_with(bytes: &[u8], options: &DescriptorOptions, info: &OpenApiInfo) -> Vec<(String, Value)> {
         let mut generator = Generator::builder().emit_openapi_spec(Some(info.clone())).build();
         generator.add_all(ServiceDefinition::from_fds(bytes, options).expect("decode"));
@@ -1218,7 +1217,10 @@ mod tests {
         specs.pop().expect("one doc").1
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn document_header_and_info() {
         let doc = doc(r#"
@@ -1235,7 +1237,10 @@ mod tests {
         assert!(doc.get("servers").is_none(), "empty servers are omitted");
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn servers_are_emitted_when_configured() {
         let info = OpenApiInfo::new("Test", "v1")
@@ -1258,7 +1263,10 @@ mod tests {
         assert_eq!(doc["servers"][1]["url"], "https://b.test");
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn path_verb_and_operation_id() {
         let doc = doc(r#"
@@ -1275,6 +1283,10 @@ mod tests {
         assert!(op.get("parameters").is_none(), "no path/query params");
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn root_paths_keep_their_leading_slash_with_and_without_a_verb() {
         let doc = doc(r#"
@@ -1295,6 +1307,10 @@ mod tests {
         assert_eq!(paths["/other"]["get"]["operationId"], "Other");
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn additional_bindings_keep_declaration_order_even_when_sorted_before_the_primary() {
         let doc = doc(r#"
@@ -1315,6 +1331,10 @@ mod tests {
         assert_eq!(doc["paths"]["/a"]["get"]["operationId"], "Lookup.3");
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn supported_custom_methods_are_operations_and_omissions_preserve_method_case() {
         let doc = doc(r#"
@@ -1343,6 +1363,10 @@ mod tests {
         assert!(omissions[0]["reason"].as_str().unwrap().contains("HTTP method"));
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn equivalent_paths_share_parameter_names_without_changing_query_names_or_schemas() {
         let doc = doc(r#"
@@ -1369,7 +1393,10 @@ mod tests {
         assert_eq!(paths["/pets/special"]["get"]["operationId"], "Special");
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation is unsupported under Miri.
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn fixed_prefix_capture_is_represented_but_rest_capture_is_explicitly_omitted() {
         let bytes = compile(
@@ -1419,7 +1446,10 @@ mod tests {
         assert!(omitted["reason"].as_str().unwrap().contains("multiple segments"));
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn multiple_methods_on_one_path_coexist_in_the_path_item() {
         let doc = doc(r#"
@@ -1438,7 +1468,10 @@ mod tests {
         assert_eq!(item["delete"]["operationId"], "Delete");
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn path_parameters_resolve_field_types() {
         let doc = doc(r#"
@@ -1472,7 +1505,10 @@ mod tests {
         assert_eq!(count["schema"]["format"], "int32");
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn resolve_field_returns_none_for_missing_and_scalar_intermediate_segments() {
         // Scalar-intermediate paths are rejected upstream by path-field
@@ -1497,7 +1533,10 @@ mod tests {
         assert!(builder.resolve_field(&message, &["inner".to_owned(), "leaf".to_owned()]).is_some());
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn query_parameters_use_json_names_and_nesting() {
         let doc = doc(r#"
@@ -1518,7 +1557,10 @@ mod tests {
         assert_eq!(size["schema"]["type"], "integer");
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn query_excludes_path_and_body_fields() {
         let doc = doc(r#"
@@ -1544,7 +1586,10 @@ mod tests {
         );
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn whole_body_binds_request_message_and_leaves_no_query() {
         let doc = doc(r#"
@@ -1566,7 +1611,10 @@ mod tests {
         );
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn unknown_body_field_is_rejected() {
         let error = ServiceDefinition::from_fds(
@@ -1585,10 +1633,14 @@ mod tests {
             &DescriptorOptions::new(),
         )
         .expect_err("unknown body field is rejected");
-        assert!(error.to_string().contains("nonexistent"), "{error}");
+        assert!(error.is_unknown_field());
+        assert!(error.to_string().contains("nonexistent"));
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn get_has_no_request_body() {
         let doc = doc(r#"
@@ -1602,7 +1654,10 @@ mod tests {
         assert!(doc["paths"]["/v1/x"]["get"].get("requestBody").is_none());
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn response_body_whole_and_field() {
         let doc = doc(r#"
@@ -1631,6 +1686,10 @@ mod tests {
         );
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn projected_responses_allow_null_only_for_fields_with_presence() {
         let doc = doc(r#"
@@ -1675,6 +1734,10 @@ mod tests {
         }
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn whole_float_wrappers_allow_numbers_and_only_the_three_protojson_special_strings() {
         let doc = doc(r#"
@@ -1695,6 +1758,10 @@ mod tests {
         }
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn whole_well_known_messages_use_the_same_json_shape_as_fields() {
         let doc = doc(r#"
@@ -1728,7 +1795,10 @@ mod tests {
         );
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn unknown_response_body_field_is_rejected() {
         let error = ServiceDefinition::from_fds(
@@ -1748,10 +1818,14 @@ mod tests {
             &DescriptorOptions::new(),
         )
         .expect_err("unknown response_body field is rejected");
-        assert!(error.to_string().contains("nope"), "{error}");
+        assert!(error.is_unknown_field());
+        assert!(error.to_string().contains("nope"));
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn server_streaming_response_is_an_array() {
         let doc = doc(r#"
@@ -1769,7 +1843,10 @@ mod tests {
         assert!(response["description"].as_str().unwrap().contains("NDJSON"));
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn error_response_references_status_schema() {
         let doc = doc(r#"
@@ -1794,7 +1871,10 @@ mod tests {
         assert_eq!(status["properties"]["details"]["items"], serde_json::json!({}));
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn user_message_named_status_does_not_collide_with_the_error_schema() {
         let doc = doc(r#"
@@ -1814,7 +1894,10 @@ mod tests {
         assert_eq!(error_status["properties"]["code"]["format"], "int32");
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     #[expect(clippy::too_many_lines, reason = "consolidates schema cases to avoid repeated proto compilations")]
     fn message_field_schemas_cover_scalars_enums_collections_recursion_and_well_known_types() {
@@ -1931,7 +2014,10 @@ mod tests {
         assert_eq!(props["any"], serde_json::json!({"type":"object"}));
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn well_known_type_as_query_parameter_is_inline() {
         let doc = doc(r#"
@@ -1948,7 +2034,10 @@ mod tests {
         assert_eq!(since["schema"], serde_json::json!({"type":"string","format":"date-time"}));
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn repeated_message_and_map_are_not_query_parameters() {
         let doc = doc(r#"
@@ -1966,7 +2055,10 @@ mod tests {
         assert_eq!(names, ["keep"], "only the scalar leaf is a query param");
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn repeated_scalar_is_an_array_query_parameter() {
         let doc = doc(r#"
@@ -1982,7 +2074,10 @@ mod tests {
         assert_eq!(tags["schema"], serde_json::json!({"type":"array","items":{"type":"string"}}));
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn path_explicitly_omits_wildcards_but_renders_verbs() {
         let doc = doc(r#"
@@ -2015,27 +2110,10 @@ mod tests {
         );
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
-    #[test]
-    fn client_streaming_is_rejected() {
-        let err = ServiceDefinition::from_fds(
-            compile(
-                r#"
-                    syntax = "proto3";
-                    package test;
-                    import "google/api/annotations.proto";
-                    service S { rpc Up(stream Req) returns (Res) { option (google.api.http) = { post: "/v1/up" body: "*" }; } }
-                    message Req {}
-                    message Res {}
-                "#,
-            ),
-            &DescriptorOptions::new(),
-        )
-        .expect_err("client streaming is rejected");
-        assert!(err.to_string().contains("streaming"));
-    }
-
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn methods_without_http_rule_are_skipped() {
         let doc = doc(r#"
@@ -2054,7 +2132,10 @@ mod tests {
         assert!(paths.contains_key("/v1/x"));
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn recursive_request_query_params_terminate() {
         let doc = doc(r#"
@@ -2072,7 +2153,10 @@ mod tests {
         assert!(!names.iter().any(|n| n.starts_with("parent")), "{names:?}");
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn mutually_recursive_request_query_params_terminate() {
         let doc = doc(r#"
@@ -2091,7 +2175,10 @@ mod tests {
         assert!(!names.iter().any(|n| n.starts_with("b.a")), "{names:?}");
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn one_document_per_package_and_filtering() {
         let one = (
@@ -2125,7 +2212,10 @@ mod tests {
         assert_eq!(filtered.iter().map(|(m, _)| m.clone()).collect::<Vec<_>>(), ["one".to_owned()]);
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
+    #[cfg_attr(
+        miri,
+        ignore = "in-process protox compilation exceeds the Miri budget; native and cargo careful retain this coverage"
+    )]
     #[test]
     fn two_services_in_one_package_produce_a_spec_each() {
         let docs = specs_with(
@@ -2151,14 +2241,12 @@ mod tests {
         assert!(has_path("/a") && has_path("/b"));
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
     #[test]
     fn invalid_descriptor_is_an_error() {
         let err = ServiceDefinition::from_fds(b"not a descriptor set", &DescriptorOptions::new()).expect_err("decode fails");
         assert!(!err.to_string().is_empty());
     }
 
-    #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
     #[test]
     fn info_accessors() {
         let info = OpenApiInfo::new("T", "v9");

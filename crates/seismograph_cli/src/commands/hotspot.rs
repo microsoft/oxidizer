@@ -24,14 +24,20 @@ pub(crate) fn verb(args: VerbArgs) -> Result<(), Box<dyn Error>> {
 }
 
 fn run(args: VerbArgs, output: &mut impl Write) -> Result<(), Box<dyn Error>> {
+    run_with(args, output, |path| std::fs::read(path))
+}
+
+/// Uses injected file reads so tests can exercise I/O and parsing failures
+/// through the normal command path without touching disk.
+fn run_with(args: VerbArgs, output: &mut impl Write, mut read: impl FnMut(&Path) -> io::Result<Vec<u8>>) -> Result<(), Box<dyn Error>> {
     let config = match args.config {
         Some(path) => {
-            let bytes = std::fs::read(&path).map_err(|error| file_error("configuration", &path, error))?;
+            let bytes = read(&path).map_err(|error| file_error("configuration", &path, error))?;
             serde_json::from_slice(&bytes).map_err(|error| file_error("configuration", &path, error))?
         }
         None => Config::default(),
     };
-    let bytes = std::fs::read(&args.snapshot_file).map_err(|error| file_error("snapshot", &args.snapshot_file, error))?;
+    let bytes = read(&args.snapshot_file).map_err(|error| file_error("snapshot", &args.snapshot_file, error))?;
     let decoded = seismograph::snapshot::decode(&bytes).map_err(|error| file_error("snapshot", &args.snapshot_file, error))?;
     drop(bytes);
     analyze_snapshot(config, &args.snapshot_file, decoded, output)
@@ -136,8 +142,6 @@ fn write_text(output: &mut impl Write, text: &str) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
     use seismograph::recorder::event::{Address, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
     use seismograph::recorder::thread::ThreadId;
     use seismograph::snapshot::DecodedSnapshot;
@@ -306,44 +310,42 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::WriteZero);
     }
 
+    fn run_failure(snapshot_file: &Path, config: Option<&Path>, mut read: impl FnMut(&Path) -> io::Result<Vec<u8>>) -> String {
+        let args = VerbArgs {
+            snapshot_file: snapshot_file.to_path_buf(),
+            config: config.map(Path::to_path_buf),
+        };
+        run_with(args, &mut Vec::new(), &mut read).unwrap_err().to_string()
+    }
+
     #[test]
     fn hotspot_file_and_configuration_errors_include_kind_and_path() {
-        let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join(format!("hotspot-errors-{}", std::process::id()));
-        fs::create_dir_all(&directory).unwrap();
+        let directory = PathBuf::from("synthetic-hotspot-errors");
         let snapshot = directory.join("capture.seismograph");
         let configuration = directory.join("thresholds.json");
-        let failure = |snapshot_file: &Path, config: Option<&Path>| {
-            let args = VerbArgs {
-                snapshot_file: snapshot_file.to_path_buf(),
-                config: config.map(Path::to_path_buf),
-            };
-            run(args, &mut Vec::new()).unwrap_err().to_string()
-        };
-        // The operating system words the cause of an I/O failure, so only the stable prefix is exact.
         let located = |kind: &str, path: &Path| format!("{kind} file '{}': ", path.display());
 
-        assert!(failure(&snapshot, Some(&configuration)).starts_with(&located("configuration", &configuration)));
-        fs::write(&configuration, b"{invalid").unwrap();
-        assert!(failure(&snapshot, Some(&configuration)).starts_with(&located("configuration", &configuration)));
+        assert!(
+            run_failure(&snapshot, Some(&configuration), |_| Err(io::Error::other("configuration missing")))
+                .starts_with(&located("configuration", &configuration))
+        );
+        assert!(
+            run_failure(&snapshot, Some(&configuration), |_| Ok(b"{invalid".to_vec()))
+                .starts_with(&located("configuration", &configuration))
+        );
 
-        // A valid configuration reaches the missing snapshot, including through the stdout-backed entry point.
-        fs::write(&configuration, b"{}").unwrap();
         let missing_snapshot = located("snapshot", &snapshot);
-        assert!(failure(&snapshot, Some(&configuration)).starts_with(&missing_snapshot));
-        let error = verb(VerbArgs {
-            snapshot_file: snapshot.clone(),
-            config: None,
-        })
-        .unwrap_err()
-        .to_string();
-        assert!(error.starts_with(&missing_snapshot), "{error}");
-
-        fs::write(&snapshot, b"not a snapshot").unwrap();
-        assert!(failure(&snapshot, None).starts_with(&missing_snapshot));
-
-        fs::remove_dir_all(directory).unwrap();
+        assert!(
+            run_failure(&snapshot, Some(&configuration), |path| {
+                if path == configuration {
+                    Ok(b"{}".to_vec())
+                } else {
+                    Err(io::Error::other("snapshot missing"))
+                }
+            })
+            .starts_with(&missing_snapshot)
+        );
+        assert!(run_failure(&snapshot, None, |_| Ok(b"not a snapshot".to_vec())).starts_with(&missing_snapshot));
     }
 
     #[test]

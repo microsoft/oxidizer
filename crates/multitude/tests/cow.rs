@@ -5,14 +5,12 @@
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-mod common;
-
 use std::cmp::Ordering;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-use common::FailingAllocator;
 use multitude::{Arena, Cow};
+use multitude_testing::FailingAllocator;
 
 #[test]
 fn sized_cow_converts_mutates_and_clones_in() {

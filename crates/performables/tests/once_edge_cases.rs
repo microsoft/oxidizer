@@ -13,7 +13,7 @@ use std::sync::{Arc, Barrier, mpsc};
 use std::time::Duration;
 
 use performables::sync::once::{LazyLock, OnceLock};
-use testing_aids::is_mutation_testing;
+use testing::is_mutation_testing;
 
 const DEADLINE: Duration = Duration::from_secs(if cfg!(miri) { 120 } else { 10 });
 

@@ -61,8 +61,12 @@ observed_destination_memory = { path = "../observed_destination_memory" }
 observed_destination_stdout = { path = "../observed_destination_stdout" }
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 tempfile = { workspace = true }
-testing_aids = { path = "../testing_aids" }
+testing = { path = "../testing" }
 tick = { path = "../tick", features = ["test-util"] }
+
+[[test]]
+name = "observed_otel_integration"
+path = "tests/integration/main.rs"
 
 # >>> anvil-managed: anvil-lints
 [lints]

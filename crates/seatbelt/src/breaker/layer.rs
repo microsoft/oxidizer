@@ -647,8 +647,6 @@ mod tests {
             ProbeOptions::SingleProbe { .. } => panic!("Expected HealthProbe"),
         }
     }
-
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn config_applies_all_settings() {
         let config = BreakerConfig {
@@ -663,7 +661,13 @@ mod tests {
 
         let layer = create_ready_layer().config(&config);
 
-        insta::assert_debug_snapshot!(layer);
+        assert!(!layer.enable_if.call(&"test".to_owned()));
+        assert_eq!(layer.failure_threshold, config.failure_threshold);
+        assert_eq!(layer.min_throughput, config.min_throughput);
+        assert_eq!(layer.sampling_duration, config.sampling_duration);
+        assert_eq!(layer.break_duration, config.break_duration);
+        assert_eq!(layer.half_open_mode, config.half_open_mode);
+        assert_eq!(layer.abandoned_policy, config.abandoned_policy);
     }
 
     #[test]

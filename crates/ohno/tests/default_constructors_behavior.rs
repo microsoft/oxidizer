@@ -4,9 +4,7 @@
 //! Comprehensive test that verifies the new default constructor behavior
 //! and the `no_constructors` opt-out functionality
 
-#![cfg(feature = "test-util")]
-
-use ohno::{Error, OhnoCore, assert_error_message};
+use ohno::{Error, OhnoCore};
 
 // These error types should have constructors by default (no attributes needed)
 #[derive(Error)]
@@ -35,11 +33,11 @@ struct NoConstructorsError {
 fn test_default_simple_constructors() {
     // new() method should be available by default
     let error = DefaultSimpleError::new();
-    assert_error_message!(error, "DefaultSimpleError");
+    testing::assert_error_message!(error, "DefaultSimpleError");
 
     // caused_by() method should be available by default
     let error = DefaultSimpleError::caused_by("test error");
-    assert_error_message!(error, "test error");
+    testing::assert_error_message!(error, "test error");
 }
 
 #[test]

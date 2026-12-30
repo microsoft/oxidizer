@@ -19,7 +19,7 @@ consumer package.
 
 Also initialize a specific test executable that explicitly exercises or captures
 tracing through a dependency, even without a direct tracing dependency.
-Using other `testing_aids` helpers does not qualify a target.
+Using other `testing` helpers does not qualify a target.
 Do not add a direct tracing dependency just to qualify for initialization.
 
 Apply the package rule across all declared features and platforms.
@@ -39,11 +39,11 @@ A transitive tracing dependency alone creates no consumer testing obligation.
 Consumer tests do not need initialization just because an operation happens to emit
 events inside a dependency.
 
-Initialize `testing_aids` tracing before any test runs, via the
-`testing_aids::init_tracing!()` macro. It expands to a `#[ctor::ctor]`
+Initialize `testing` tracing before any test runs, via the
+`testing::init_tracing!()` macro. It expands to a `#[ctor::ctor]`
 process-initialization function that runs before `main`.
 The invoking crate needs a dev-dependency on [`ctor`](https://docs.rs/ctor) and a
-path dev-dependency on `testing_aids`.
+path dev-dependency on `testing`.
 Keep these dependencies unconditional across features and platforms.
 Where the macro goes depends on the binary kind.
 
@@ -52,17 +52,19 @@ Cargo target root, gated on `test`:
 
 ```rust
 #[cfg(test)]
-testing_aids::init_tracing!();
+testing::init_tracing!();
 ```
 
 **Integration-test binaries** (`tests/*.rs`) link the library's normal (non-test)
 build, in which `#[cfg(test)]` items - including the crate-root initialization - are
 excluded. So the crate-root initialization never runs for them. Invoke the macro
 directly in each integration-test target root covered by the initialization rule.
-This includes nested roots such as `tests/io/main.rs` and explicit `[[test]]` paths:
+This includes nested roots such as
+`crates/observed_tracing/tests/integration/main.rs` and explicit `[[test]]`
+paths:
 
 ```rust
-testing_aids::init_tracing!();
+testing::init_tracing!();
 ```
 
 Do not add initialization to normal library builds or production startup.
@@ -71,7 +73,7 @@ unit-test and integration-test rule.
 The `ctor` expansion uses unsafe attributes. In a crate that forbids unsafe code,
 use `#![cfg_attr(not(test), forbid(unsafe_code))]` to preserve the production restriction.
 
-The initialization is idempotent. If you forget it, the `testing_aids` tracing helpers
+The initialization is idempotent. If you forget it, the `testing` tracing helpers
 panic with a pointer to this guide rather than failing silently.
 
 The initialized subscriber stays interested in every level for the process lifetime.
@@ -137,7 +139,7 @@ and buffer output receive every level. Span fields recorded before a sink is ena
 remain available in the context of later captured events.
 
 ```rust
-use testing_aids::tracing_logs;
+use testing::tracing_logs;
 
 // To stdout only (INFO and above):
 tracing_logs::write_to_stdout();
@@ -161,7 +163,7 @@ For events emitted asynchronously (for example, on a background worker), poll
 use std::time::{Duration, Instant};
 
 use serial_test::serial;
-use testing_aids::tracing_logs::write_to_stdout_and_buffer;
+use testing::tracing_logs::write_to_stdout_and_buffer;
 
 #[test]
 #[serial]
@@ -187,7 +189,7 @@ fn emits_event_from_background_thread() {
 ## 3. Optional: capture events on a single thread (unit tests)
 
 *Do this only if you want to assert on `tracing` output emitted on the current
-thread.* Use `testing_aids::tracing_logs::Capture` with `set_default`. Capture is
+thread.* Use `testing::tracing_logs::Capture` with `set_default`. Capture is
 thread-local: it installs a subscriber for the current thread only (`set_default`),
 so it needs no `#[serial]` and touches no process-global `tracing` state. Beyond the
 one-time process-init call from section 1, a unit test MUST NOT install its own
@@ -196,7 +198,7 @@ its own thread with this form.
 
 ```rust
 use tracing_subscriber::util::SubscriberInitExt;
-use testing_aids::tracing_logs::Capture;
+use testing::tracing_logs::Capture;
 
 #[test]
 fn emits_operation_event() {

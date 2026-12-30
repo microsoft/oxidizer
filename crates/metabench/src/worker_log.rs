@@ -44,14 +44,7 @@ pub(crate) enum LogFile {
     Native(File),
     #[cfg(test)]
     Memory(std::rc::Rc<std::cell::RefCell<io::Cursor<Vec<u8>>>>),
-    #[cfg(test)]
-    Scripted(Box<dyn LogStorage>),
 }
-
-#[cfg(test)]
-pub(crate) trait LogStorage: io::Write + io::Seek {}
-#[cfg(test)]
-impl<T: io::Write + io::Seek> LogStorage for T {}
 
 enum LogReader {
     Native(io::PipeReader),
@@ -65,8 +58,6 @@ impl io::Write for LogFile {
             Self::Native(file) => file.write(buf),
             #[cfg(test)]
             Self::Memory(file) => file.borrow_mut().write(buf),
-            #[cfg(test)]
-            Self::Scripted(file) => file.write(buf),
         }
     }
 
@@ -75,8 +66,6 @@ impl io::Write for LogFile {
             Self::Native(file) => file.flush(),
             #[cfg(test)]
             Self::Memory(file) => file.borrow_mut().flush(),
-            #[cfg(test)]
-            Self::Scripted(file) => file.flush(),
         }
     }
 }
@@ -87,18 +76,6 @@ impl io::Seek for LogFile {
             Self::Native(file) => file.seek(pos),
             #[cfg(test)]
             Self::Memory(file) => file.borrow_mut().seek(pos),
-            #[cfg(test)]
-            Self::Scripted(file) => file.seek(pos),
-        }
-    }
-}
-
-#[cfg(test)]
-impl LogFile {
-    pub(crate) fn native_file(&self) -> &File {
-        match self {
-            Self::Native(file) => file,
-            Self::Memory(_) | Self::Scripted(_) => panic!("a native fixture must own its native file"),
         }
     }
 }
@@ -325,36 +302,6 @@ fn read_available_windows_with(
 #[cfg(test)]
 mod storage_tests {
     #[test]
-    fn log_storage_preserves_flush_errors_and_exact_seek_results() {
-        use std::io::{Seek as _, Write as _};
-
-        struct Storage(io::Cursor<Vec<u8>>);
-        impl io::Write for Storage {
-            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-                self.0.write(buf)
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                Err(io::Error::from_raw_os_error(5))
-            }
-        }
-        impl io::Seek for Storage {
-            fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
-                self.0.seek(pos)
-            }
-        }
-        let mut file = LogFile::Scripted(Box::new(Storage(io::Cursor::new(vec![2, 3, 5, 7, 11]))));
-        assert_eq!(file.flush().unwrap_err().raw_os_error(), Some(5));
-        assert_eq!(file.seek(io::SeekFrom::Start(3)).unwrap(), 3);
-        assert_eq!(file.seek(io::SeekFrom::Current(1)).unwrap(), 4);
-        assert_eq!(file.seek(io::SeekFrom::End(-3)).unwrap(), 2);
-        assert_eq!(file.seek(io::SeekFrom::Start(0)).unwrap(), 0);
-        assert_eq!(
-            file.seek(io::SeekFrom::Current(-1)).unwrap_err().kind(),
-            io::ErrorKind::InvalidInput
-        );
-    }
-
-    #[test]
     fn pipe_preparation_preserves_each_native_error_and_releases_owned_ends_on_every_path_without_pipes() {
         #[derive(Debug)]
         struct Owned(&'static str, std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>);
@@ -456,11 +403,14 @@ mod storage_tests {
     fn persisted_tail_rewinds_and_writes_both_wrapped_slices_and_only_real_truncation_markers() {
         for truncated in [false, true] {
             let mut tail = VecDeque::with_capacity(8);
-            tail.extend(b"abcdef");
-            tail.drain(..4);
-            tail.extend(b"ghijkl");
+            let capacity = tail.capacity();
+            tail.extend((0_u8..).take(capacity));
+            tail.drain(..capacity - 2);
+            let new_byte = u8::try_from(capacity).unwrap();
+            tail.extend([new_byte, new_byte + 1]);
             assert!(!tail.as_slices().0.is_empty());
             assert!(!tail.as_slices().1.is_empty());
+            let retained = (0_u8..).skip(capacity - 2).take(4).collect::<Vec<_>>();
             let output = OutputTail {
                 tail,
                 truncated,
@@ -470,9 +420,9 @@ mod storage_tests {
             writer.set_position(13);
             WorkerLog::persist_output(&output, &mut writer).unwrap();
             let expected = if truncated {
-                [TRUNCATION, b"efghijkl"].concat()
+                [TRUNCATION, retained.as_slice()].concat()
             } else {
-                b"efghijkl".to_vec()
+                retained
             };
             assert_eq!(writer.into_inner(), expected);
         }
@@ -510,9 +460,10 @@ mod storage_tests {
             }
         }
         let mut tail = VecDeque::with_capacity(4);
-        tail.extend(b"abcd");
+        let capacity = tail.capacity();
+        tail.extend((0_u8..).take(capacity));
         tail.pop_front();
-        tail.push_back(b'e');
+        tail.push_back(u8::try_from(capacity).unwrap());
         assert!(!tail.as_slices().1.is_empty());
         let output = OutputTail {
             tail,
@@ -547,7 +498,6 @@ fn read_available_unsupported(_reader: &mut io::PipeReader, _bytes: &mut [u8]) -
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use std::io::Write as _;
 
     #[test]
     fn eof_is_latched_and_idle_poll_reports_no_output() {
@@ -666,57 +616,6 @@ mod tests {
         assert_eq!(calls, 2);
         assert_eq!(log.excerpt(), [0xff]);
         assert_eq!(log.drain_with(|_| panic!("EOF is permanent")).unwrap(), (true, false));
-    }
-
-    #[cfg(any(unix, windows))]
-    #[test]
-    fn available_pipe_reads_distinguish_pending_data_and_eof() {
-        #[cfg(windows)]
-        {
-            const FIXTURE: &str = "METABENCH_TEST_WINDOWS_PIPE";
-            if std::env::var_os(FIXTURE).is_none() {
-                let mut child = Command::new(std::env::current_exe().unwrap())
-                    .args([
-                        "--exact",
-                        "worker_log::tests::available_pipe_reads_distinguish_pending_data_and_eof",
-                    ])
-                    .env(FIXTURE, "1")
-                    .spawn()
-                    .unwrap();
-                let started = std::time::Instant::now();
-                loop {
-                    if let Some(status) = child.try_wait().unwrap() {
-                        assert!(status.success());
-                        return;
-                    }
-                    if started.elapsed() >= std::time::Duration::from_secs(10) {
-                        child.kill().unwrap();
-                        child.wait().unwrap();
-                        panic!("reading an empty pipe must not block");
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(25));
-                }
-            }
-        }
-        let (mut reader, mut writer) = io::pipe().unwrap();
-        #[cfg(unix)]
-        {
-            prepare_reader(&reader).unwrap();
-            prepare_reader(&reader).unwrap();
-            // SAFETY: reader owns a live descriptor and F_GETFL takes no pointers.
-            let flags = unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_GETFL) };
-            assert_ne!(flags & libc::O_NONBLOCK, 0);
-        }
-        let mut bytes = [0; 4];
-        assert_eq!(
-            read_available(&mut reader, &mut bytes).unwrap_err().kind(),
-            io::ErrorKind::WouldBlock
-        );
-        writer.write_all(b"raw").unwrap();
-        assert_eq!(read_available(&mut reader, &mut bytes).unwrap(), 3);
-        assert_eq!(&bytes[..3], b"raw");
-        drop(writer);
-        assert_eq!(read_available(&mut reader, &mut bytes).unwrap(), 0);
     }
 
     #[cfg(unix)]

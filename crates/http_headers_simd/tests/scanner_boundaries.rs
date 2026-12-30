@@ -4,9 +4,10 @@
 //! Boundary and byte-class contracts for the public scanners.
 
 use http_headers_simd::{
-    EmptyMembers, TokenListScan, all_base64_alphabet, as_simple_uri_reference, ascii_str, case_partners, eq_ignore_ascii_case, find_either,
-    find_interesting, is_field_value, is_simple_uri_path, is_token, is_token68, lane_bytes, lanes, scan_byte_range_set, scan_token_list,
+    EmptyMembers, TokenListScan, all_base64_alphabet, as_simple_uri_reference, ascii_str, eq_ignore_ascii_case, find_either,
+    find_interesting, is_field_value, is_simple_uri_path, is_token, is_token68, scan_byte_range_set, scan_token_list,
 };
+use http_headers_simd_testing::{case_partners, lane_bytes, lanes};
 
 #[test]
 fn portable_reference_branches_preserve_positive_and_negative_cases() {
@@ -20,37 +21,11 @@ fn portable_reference_branches_preserve_positive_and_negative_cases() {
     assert!(!is_simple_uri_path(&path));
 }
 
-#[cfg(feature = "benchmarking")]
-#[test]
-fn neon_wrapper_reports_eligibility_and_validation() {
-    use http_headers_simd::benchmarking;
-
-    #[cfg(all(feature = "std", target_arch = "aarch64"))]
-    let available = std::arch::is_aarch64_feature_detected!("neon");
-    #[cfg(not(all(feature = "std", target_arch = "aarch64")))]
-    let available = false;
-    assert_eq!(
-        benchmarking::is_simple_uri_path_neon(b"/abcdefghijklmnop"),
-        available.then_some(true)
-    );
-    assert_eq!(
-        benchmarking::is_simple_uri_path_neon(b"/abcdef ghijklmnop"),
-        available.then_some(false)
-    );
-    assert_eq!(benchmarking::is_simple_uri_path_neon(b"/short"), None);
-}
-
 #[test]
 fn range_payload_occupies_every_mask_lane() {
     assert!(scan_byte_range_set(b"123456789012345-", 0));
     assert!(scan_byte_range_set(b"bytes=0-", 6));
     assert!(!scan_byte_range_set(b"bytes=0-", 7));
-    #[cfg(feature = "benchmarking")]
-    {
-        assert!(http_headers_simd::benchmarking::scan_byte_range_set_scalar(b"123456789012345-", 0));
-        assert!(http_headers_simd::benchmarking::scan_byte_range_set_scalar(b"bytes=0-", 6));
-        assert!(!http_headers_simd::benchmarking::scan_byte_range_set_scalar(b"bytes=0-", 7));
-    }
 }
 
 #[test]
@@ -266,32 +241,5 @@ fn range_numeric_order_offsets_and_padding() {
     }
     for offset in [9, 10, usize::MAX] {
         assert!(!scan_byte_range_set(b"bytes=1-2", offset));
-    }
-}
-
-#[cfg(feature = "benchmarking")]
-#[test]
-fn benchmark_wrappers_report_eligibility() {
-    use http_headers_simd::benchmarking;
-    assert!(benchmarking::scan_byte_range_set_scalar(b"bytes=1-2", 6));
-    assert_eq!(benchmarking::is_simple_uri_path_sse2(b"relativeaaaaaaaa"), None);
-    for length in [15, 16, 17, 32, 33] {
-        let mut input = vec![b'a'; length];
-        input[0] = b'/';
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        {
-            assert_eq!(
-                benchmarking::is_simple_uri_path_sse2(&input),
-                (length >= 16 && std::is_x86_feature_detected!("sse2")).then_some(true)
-            );
-            assert_eq!(
-                benchmarking::is_simple_uri_path_ssse3(&input),
-                (length >= 16 && std::is_x86_feature_detected!("ssse3")).then_some(true)
-            );
-            assert_eq!(
-                benchmarking::is_simple_uri_path_sse42(&input),
-                (length >= 16 && std::is_x86_feature_detected!("sse4.2")).then_some(true)
-            );
-        }
     }
 }

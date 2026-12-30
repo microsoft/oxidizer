@@ -3,8 +3,6 @@
 
 //! Exact wire and error contracts for header construction.
 
-#![cfg(all(feature = "headers-range", feature = "headers-cache-control", feature = "headers-websocket"))]
-
 use http_headers::headers::{AcceptRangesOwned, CacheControlOwned, SecWebSocketExtensionsOwned};
 use http_headers::{DecodeErrorKind, FieldName};
 

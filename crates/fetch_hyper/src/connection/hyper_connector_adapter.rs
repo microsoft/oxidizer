@@ -75,27 +75,29 @@ mod tests {
         assert!(matches!(poll, Poll::Ready(Ok(()))));
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn call_translates_uri_into_base_uri_and_invokes_connector() {
-        let mut adapter = HyperConnectorAdapter::new(FakeConnector::new_success(
-            Bytes::from_static(b""),
-            tick::ClockControl::new().auto_advance_timers(true).to_clock(),
-        ));
-        adapter.call(Uri::from_static("https://example.com/")).await.unwrap();
+    #[test]
+    fn call_translates_uri_into_base_uri_and_invokes_connector() {
+        crate::testing::run_async(async {
+            let mut adapter = HyperConnectorAdapter::new(FakeConnector::new_success(
+                Bytes::from_static(b""),
+                tick::ClockControl::new().auto_advance_timers(true).to_clock(),
+            ));
+            adapter.call(Uri::from_static("https://example.com/")).await.unwrap();
+        });
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn call_propagates_invalid_uri_error() {
-        let mut adapter = HyperConnectorAdapter::new(FakeConnector::new_success(
-            Bytes::from_static(b""),
-            tick::ClockControl::new().auto_advance_timers(true).to_clock(),
-        ));
-        // A relative URI (no scheme/authority) is not a valid BaseUri.
-        adapter
-            .call(Uri::from_static("/relative/path"))
-            .await
-            .expect_err("relative URI should not parse as a BaseUri");
+    #[test]
+    fn call_propagates_invalid_uri_error() {
+        crate::testing::run_async(async {
+            let mut adapter = HyperConnectorAdapter::new(FakeConnector::new_success(
+                Bytes::from_static(b""),
+                tick::ClockControl::new().auto_advance_timers(true).to_clock(),
+            ));
+            // A relative URI (no scheme/authority) is not a valid BaseUri.
+            adapter
+                .call(Uri::from_static("/relative/path"))
+                .await
+                .expect_err("relative URI should not parse as a BaseUri");
+        });
     }
 }

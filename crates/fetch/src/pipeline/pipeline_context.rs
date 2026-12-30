@@ -110,17 +110,23 @@ impl PipelineContext {
         &self.router
     }
 
+    /// Builds a test context with frozen time and no observation output.
     #[cfg(test)]
     pub(crate) fn for_test() -> Self {
-        let clock = Clock::new_frozen();
+        Self::for_test_with_clock(Clock::new_frozen(), Sink::noop())
+    }
+
+    /// Builds a test context with controlled time and observation dependencies.
+    #[cfg(test)]
+    pub(crate) fn for_test_with_clock(clock: Clock, sink: Sink) -> Self {
         Self {
-            resilience_context: HttpResilienceContext::new(&clock),
+            resilience_context: HttpResilienceContext::new(&clock).sink(sink.clone()),
             runtime_name: crate::constants::FAKE_RUNTIME_NAME.into(),
             transport_name: crate::constants::FAKE_TRANSPORT_NAME.into(),
             io_name: crate::constants::FAKE_IO_NAME.into(),
             client_name: crate::constants::DEFAULT_HTTP_CLIENT_NAME.into(),
             clock,
-            sink: Sink::noop(),
+            sink,
             body_builder: HttpBodyBuilder::new_fake(),
             router: Router::default(),
         }

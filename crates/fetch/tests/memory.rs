@@ -10,8 +10,6 @@ use std::sync::{Arc, LazyLock, Mutex};
 use bytesbuf::mem::{GlobalPool, HasMemory, Memory, OpaqueMemory};
 use bytesbuf::{BytesBuf, BytesView};
 use fetch::custom::{CustomContext, CustomDeps, Isolation, TelemetryLabels, create_builder};
-#[cfg(feature = "test-util")]
-use fetch::fake::FakeDeps;
 use fetch::{HttpBodyBuilder, HttpClient, HttpRequest, HttpResponse};
 use futures::executor::block_on;
 use http_extensions::HttpBodyOptions;
@@ -137,37 +135,6 @@ fn custom_memory_reaches_requests_responses_and_client_memory() {
     }
 }
 
-/// Makes sure fake clients forward body and direct reservations to their provider.
-#[test]
-#[cfg(feature = "test-util")]
-fn fake_memory_reaches_request_bodies_and_client_memory() {
-    let reservations = Arc::new(Mutex::new(Vec::new()));
-    let clones = Arc::new(Mutex::new(0));
-    let client = HttpClient::builder_fake(
-        http::StatusCode::OK,
-        FakeDeps::new(
-            &Clock::new_frozen(),
-            ObservedMemory {
-                reservations: Arc::clone(&reservations),
-                clones,
-                generation: 0,
-                relocated: false,
-            },
-            Sink::noop(),
-        ),
-    )
-    .minimal_pipeline()
-    .build();
-
-    _ = block_on(client.post("https://example.test/").text("request payload").fetch()).unwrap();
-    assert!(client.reserve(19).capacity() >= 19);
-
-    assert_eq!(
-        reservations.lock().unwrap().iter().map(|entry| entry.bytes).collect::<Vec<_>>(),
-        [15, 19]
-    );
-}
-
 /// Separates client-provider relocation from isolated-handler reconstruction.
 ///
 /// Shared handlers retain their existing context.
@@ -238,4 +205,4 @@ fn repeated_reservations_and_bodies_do_not_clone_the_provider() {
     }
 }
 
-testing_aids::init_tracing!();
+testing::init_tracing!();

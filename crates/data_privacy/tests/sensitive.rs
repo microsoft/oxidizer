@@ -4,19 +4,65 @@
 #![expect(missing_docs, reason = "Test code")]
 
 use std::cmp::Ordering;
+use std::fmt::Write;
 use std::hash::{Hash, Hasher};
 
 use data_privacy::simple_redactor::{SimpleRedactor, SimpleRedactorMode};
-use data_privacy::{Classified, RedactionEngine, Sensitive};
+use data_privacy::{Classified, DataClass, RedactedDebug, RedactedDisplay, RedactedToString, RedactionEngine, Redactor, Sensitive};
 use data_privacy_macros::taxonomy;
-use insta::assert_snapshot;
 
 #[taxonomy(test)]
 #[derive(Debug)]
 #[expect(clippy::upper_case_acronyms, reason = "PII is a well-known acronym")]
 enum TestTaxonomy {
     PII,
-    EUII,
+}
+
+/// Preserves redaction input in a form that identifies which value reached the redactor.
+struct TagRedactor;
+
+impl Redactor for TagRedactor {
+    fn redacts(&self, _data_class: &DataClass) -> bool {
+        true
+    }
+
+    fn redact(&self, data_class: &DataClass, value: &str, output: &mut dyn Write) -> std::fmt::Result {
+        write!(output, "<{}/{}:{}>", data_class.taxonomy(), data_class.name(), value)
+    }
+}
+
+#[test]
+fn sensitive_redaction_traits_forward_the_value_representation() {
+    let sensitive = Sensitive::new("secret", DataClass::new("test", "pii"));
+    let redactor: &dyn Redactor = &TagRedactor;
+
+    let debug = std::fmt::from_fn(|f| RedactedDebug::fmt(&sensitive, redactor, f)).to_string();
+    let display = std::fmt::from_fn(|f| RedactedDisplay::fmt(&sensitive, redactor, f)).to_string();
+
+    assert_eq!(debug, r#"<test/pii:"secret">"#);
+    assert_eq!(display, "<test/pii:secret>");
+    assert_eq!(sensitive.to_redacted_string(redactor), "<test/pii:secret>");
+}
+
+#[test]
+fn sensitive_redaction_traits_handle_exact_stack_buffer_boundary() {
+    let redactor: &dyn Redactor = &TagRedactor;
+    // Size each payload to fill the stack buffer exactly after formatting; Debug reserves
+    // two bytes for the quotes around its value.
+    let display_value = "x".repeat(128);
+    let display_sensitive = Sensitive::new(display_value, DataClass::new("test", "pii"));
+    let display = display_sensitive.to_redacted_string(redactor);
+    assert_eq!(
+        display,
+        "<test/pii:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx>"
+    );
+
+    let debug_sensitive = Sensitive::new("x".repeat(126), DataClass::new("test", "pii"));
+    let debug = std::fmt::from_fn(|f| RedactedDebug::fmt(&debug_sensitive, redactor, f)).to_string();
+    assert_eq!(
+        debug,
+        r#"<test/pii:"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx">"#
+    );
 }
 
 #[test]
@@ -39,8 +85,9 @@ fn test_declassification() {
 
 #[test]
 fn test_reclassify() {
-    let classified = Sensitive::new(42, TestTaxonomy::PII).reclassify(TestTaxonomy::EUII);
-    assert_eq!(classified.data_class(), TestTaxonomy::EUII);
+    let classified = Sensitive::new(42, DataClass::new("original", "old_name")).reclassify(DataClass::new("updated", "new_name"));
+    assert_eq!(classified.data_class().taxonomy(), "updated");
+    assert_eq!(classified.data_class().name(), "new_name");
 }
 
 #[test]
@@ -187,7 +234,6 @@ fn test_redacted_long_value_fallback_path() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
 fn test_redacted_debug_output_is_nonempty() {
     let engine = RedactionEngine::builder()
         .add_class_redactor(TestTaxonomy::PII, SimpleRedactor::with_mode(SimpleRedactorMode::Replace('*')))
@@ -196,11 +242,10 @@ fn test_redacted_debug_output_is_nonempty() {
 
     let mut debug_out = String::new();
     engine.redacted_debug(&wrapper, &mut debug_out).unwrap();
-    assert_snapshot!(debug_out, @"*******");
+    assert_eq!(debug_out, "*******");
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
 fn test_redacted_display_output_is_nonempty() {
     let engine = RedactionEngine::builder()
         .add_class_redactor(TestTaxonomy::PII, SimpleRedactor::with_mode(SimpleRedactorMode::Replace('*')))
@@ -209,11 +254,10 @@ fn test_redacted_display_output_is_nonempty() {
 
     let mut display_out = String::new();
     engine.redacted_display(&wrapper, &mut display_out).unwrap();
-    assert_snapshot!(display_out, @"*****");
+    assert_eq!(display_out, "*****");
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
 fn test_redacted_to_string_is_nonempty() {
     let engine = RedactionEngine::builder()
         .add_class_redactor(TestTaxonomy::PII, SimpleRedactor::with_mode(SimpleRedactorMode::Replace('*')))
@@ -221,22 +265,22 @@ fn test_redacted_to_string_is_nonempty() {
     let wrapper = Sensitive::new("hello", TestTaxonomy::PII);
 
     let result = engine.redacted_to_string(&wrapper);
-    assert_snapshot!(result, @"*****");
+    assert_eq!(result, "*****");
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
 fn test_redacted_display_at_stack_buffer_boundary() {
     // Value with Display output of exactly 128 bytes (STACK_BUFFER_SIZE) exercises the <= boundary.
     let engine = RedactionEngine::builder()
         .add_class_redactor(TestTaxonomy::PII, SimpleRedactor::with_mode(SimpleRedactorMode::PassthroughAndTag))
         .build();
     let value_at_boundary = "x".repeat(128);
+    let expected = format!("<test/p_i_i:{value_at_boundary}>");
     let wrapper = Sensitive::new(value_at_boundary, TestTaxonomy::PII);
 
     let mut display_out = String::new();
     engine.redacted_display(&wrapper, &mut display_out).unwrap();
-    assert_snapshot!(display_out, @"<test/p_i_i:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx>");
+    assert_eq!(display_out, expected);
 
     // Verify the result is the same as to_redacted_string
     let to_string_out = engine.redacted_to_string(&wrapper);
@@ -244,7 +288,6 @@ fn test_redacted_display_at_stack_buffer_boundary() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
 fn test_redacted_debug_at_stack_buffer_boundary() {
     // Value with Debug output of exactly 128 bytes exercises the <= boundary.
     // For a String, Debug adds quotes: `"xxx..."` so we need 126 chars to get 128 bytes of debug output.
@@ -252,9 +295,10 @@ fn test_redacted_debug_at_stack_buffer_boundary() {
         .add_class_redactor(TestTaxonomy::PII, SimpleRedactor::with_mode(SimpleRedactorMode::PassthroughAndTag))
         .build();
     let value_at_boundary = "x".repeat(126);
+    let expected = format!(r#"<test/p_i_i:"{value_at_boundary}">"#);
     let wrapper = Sensitive::new(value_at_boundary, TestTaxonomy::PII);
 
     let mut debug_out = String::new();
     engine.redacted_debug(&wrapper, &mut debug_out).unwrap();
-    assert_snapshot!(debug_out, @r#"<test/p_i_i:"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx">"#);
+    assert_eq!(debug_out, expected);
 }

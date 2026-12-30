@@ -4,6 +4,7 @@
 //! This executable owns its process-wide recorder configuration.
 
 use std::cell::Cell;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use seismograph::recorder::event::EventKind;
 use seismograph::recorder::io::IoEvent;
@@ -11,8 +12,31 @@ use seismograph::recorder::{Configuration, EventBufferCapacity, Policy};
 use seismograph::snapshot::{EventBufferDisposition, SnapshotOptions};
 use seismograph_io::{BufferId, BufferState, IoOutcome, IoResourceKind, Operation, Resource};
 
+static RECORDING: Mutex<()> = Mutex::new(());
+
+struct Recording {
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl Recording {
+    fn acquire() -> Self {
+        // The guard owns recorder exclusion through snapshot capture and teardown.
+        Self {
+            _lock: RECORDING.lock().unwrap_or_else(PoisonError::into_inner),
+        }
+    }
+}
+
+impl Drop for Recording {
+    fn drop(&mut self) {
+        // Restore recorder state before the guard releases the executable-local lock.
+        seismograph::recorder(Configuration::default());
+    }
+}
+
 #[test]
 fn io_pairs_keep_requests_completion_metadata_and_cancellation() {
+    let _recording = Recording::acquire();
     seismograph::recorder(
         Configuration::new()
             .io(Policy::enabled())
@@ -39,6 +63,15 @@ fn io_pairs_keep_requests_completion_metadata_and_cancellation() {
     drop(canceled);
     let bytes = seismograph::snapshot(SnapshotOptions::new().event_buffers(EventBufferDisposition::Stop)).unwrap();
     let decoded = seismograph::snapshot::decode(bytes.as_bytes()).unwrap();
+    assert_eq!(
+        (
+            decoded.events.total_events,
+            decoded.events.lost_events,
+            decoded.events.threads.len(),
+            decoded.events.events.len(),
+        ),
+        (6, 0, 1, 6)
+    );
     let actual = decoded
         .events
         .events
@@ -69,4 +102,16 @@ fn io_pairs_keep_requests_completion_metadata_and_cancellation() {
     }
     assert_ne!(actual[0].1.operation_id, actual[2].1.operation_id);
     assert_ne!(actual[2].1.operation_id, actual[4].1.operation_id);
+    assert!(
+        actual
+            .chunks_exact(2)
+            .all(|pair| pair[1].1.completed_bytes >= pair[0].1.completed_bytes && pair[1].1.outcome != IoOutcome::Pending)
+    );
+    assert!(
+        decoded
+            .events
+            .events
+            .chunks_exact(2)
+            .all(|pair| pair[1].timestamp >= pair[0].timestamp)
+    );
 }

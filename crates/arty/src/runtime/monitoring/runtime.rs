@@ -140,7 +140,7 @@ impl LateWorkers {
     }
 }
 
-#[cfg(all(test, not(miri)))]
+#[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use seismograph_protocol::io::{IoOperation, MonitorIo};
@@ -163,8 +163,8 @@ mod tests {
         control.fail_next(IoOperation::CreateDirectory, std::io::Error::other("monitor directory failed"));
 
         let error = Monitoring::with_test_io(io, || Monitoring::from_config(&config(""))).unwrap_err();
-
-        let mut source: &dyn std::error::Error = &error;
+        // Intentional implementation-detail check: verify monitoring keeps the injected directory failure.
+        let mut source = &error as &dyn std::error::Error;
         while let Some(inner) = source.source() {
             source = inner;
         }
