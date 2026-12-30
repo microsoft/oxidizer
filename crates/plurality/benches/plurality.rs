@@ -374,7 +374,7 @@ pool_benchmark!(
     pool_shared::opool_get,
     "opool_get",
     pool_shared::setup_opool(pool_shared::CAP),
-    opool::Pool<pool_shared::ObjAllocator, pool_shared::Obj>
+    opool::Pool<pool_shared::ObjAllocator>
 );
 #[cfg(target_os = "linux")]
 pool_benchmark!(

@@ -117,19 +117,21 @@ pub(crate) fn object_pool_pull(pool: &object_pool::Pool<Obj>, i: u64) {
 
 pub(crate) struct ObjAllocator;
 
-impl opool::PoolAllocator<Obj> for ObjAllocator {
+impl opool::PoolAllocator for ObjAllocator {
+    type Item = Obj;
+
     #[inline]
     fn allocate(&self) -> Obj {
         Obj::new(0)
     }
 }
 
-pub(crate) fn setup_opool(n: usize) -> opool::Pool<ObjAllocator, Obj> {
+pub(crate) fn setup_opool(n: usize) -> opool::Pool<ObjAllocator> {
     opool::Pool::new_prefilled(n, ObjAllocator)
 }
 
 #[inline]
-pub(crate) fn opool_get(pool: &opool::Pool<ObjAllocator, Obj>, i: u64) {
+pub(crate) fn opool_get(pool: &opool::Pool<ObjAllocator>, i: u64) {
     let mut guard = pool.get();
     *guard = black_box(Obj::new(i));
     drop(black_box(guard));
