@@ -71,18 +71,29 @@ fn from_h2_error(error: &h2::Error) -> RecoveryInfo {
 }
 
 fn is_retryable_h2_error(error: &h2::Error) -> bool {
-    match error.reason() {
-        // A bare reason is how Hyper reports a peer reset while piping a
-        // request body. It has no initiator metadata, unlike the wire error.
-        Some(h2::Reason::REFUSED_STREAM) if !error.is_reset() && !error.is_go_away() => true,
-        // A remote reset refused this stream, but local resets do not prove
-        // that the peer can safely accept a replay.
-        Some(h2::Reason::REFUSED_STREAM) if error.is_reset() && error.is_remote() => true,
-        // A peer that sends a graceful GOAWAY is draining the connection.
-        Some(h2::Reason::NO_ERROR) if error.is_go_away() && error.is_remote() => true,
-        // Every other HTTP/2 condition is either local, protocol-fatal, or
-        // lacks evidence that retrying the operation is useful.
-        _ => false,
+    let Some(reason) = error.reason() else {
+        return false;
+    };
+
+    if error.is_go_away() {
+        error.is_remote()
+            && matches!(
+                reason,
+                h2::Reason::NO_ERROR | h2::Reason::INTERNAL_ERROR | h2::Reason::ENHANCE_YOUR_CALM | h2::Reason::SETTINGS_TIMEOUT
+            )
+    } else if error.is_reset() {
+        error.is_remote()
+            && matches!(
+                reason,
+                h2::Reason::REFUSED_STREAM | h2::Reason::INTERNAL_ERROR | h2::Reason::ENHANCE_YOUR_CALM | h2::Reason::CANCEL
+            )
+    } else {
+        // Hyper can synthesize a bare reason while propagating a remote reset
+        // through the request-body path.
+        matches!(
+            reason,
+            h2::Reason::REFUSED_STREAM | h2::Reason::INTERNAL_ERROR | h2::Reason::ENHANCE_YOUR_CALM | h2::Reason::CANCEL
+        )
     }
 }
 
@@ -235,25 +246,35 @@ mod tests {
     }
 
     #[test]
-    fn bare_refused_stream_reason_is_retryable() {
-        let error = h2::Error::from(h2::Reason::REFUSED_STREAM);
+    fn retryable_bare_reasons_are_retryable() {
+        for reason in [
+            h2::Reason::REFUSED_STREAM,
+            h2::Reason::INTERNAL_ERROR,
+            h2::Reason::ENHANCE_YOUR_CALM,
+            h2::Reason::CANCEL,
+        ] {
+            let error = h2::Error::from(reason);
 
-        // Hyper synthesizes this provenance-free form while piping a request
-        // body, so the test must not require reset metadata.
-        assert!(!error.is_reset());
-        assert!(!error.is_go_away());
-        assert!(!error.is_remote());
-        assert_eq!(error.reason(), Some(h2::Reason::REFUSED_STREAM));
-        assert_eq!(from_h2_error(&error), RecoveryInfo::retry());
+            assert!(!error.is_reset());
+            assert!(!error.is_go_away());
+            assert!(!error.is_remote());
+            assert_eq!(error.reason(), Some(reason));
+            assert_eq!(from_h2_error(&error), RecoveryInfo::retry());
+        }
     }
 
     #[test]
-    fn bare_non_refused_reasons_are_not_retryable() {
-        for reason in [h2::Reason::NO_ERROR, h2::Reason::CANCEL, h2::Reason::PROTOCOL_ERROR] {
+    fn non_retryable_bare_reasons_are_not_retryable() {
+        for reason in [
+            h2::Reason::NO_ERROR,
+            h2::Reason::PROTOCOL_ERROR,
+            h2::Reason::INADEQUATE_SECURITY,
+            h2::Reason::HTTP_1_1_REQUIRED,
+            h2::Reason::SETTINGS_TIMEOUT,
+            h2::Reason::from(0xff),
+        ] {
             let error = h2::Error::from(reason);
 
-            // Bare reasons have no wire origin; only REFUSED_STREAM is safe
-            // enough for Hyper's request-body recovery path.
             assert!(!error.is_reset());
             assert!(!error.is_go_away());
             assert!(!error.is_remote());
@@ -263,32 +284,40 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn remote_refused_stream_from_hyper_is_retryable() {
-        let error = hyper_error_from_remote_reset(h2::Reason::REFUSED_STREAM).await;
-        let h2_error = h2_source(&error);
-
-        assert!(h2_error.is_reset());
-        assert!(!h2_error.is_go_away());
-        assert!(h2_error.is_remote());
-        assert_eq!(h2_error.reason(), Some(h2::Reason::REFUSED_STREAM));
-        assert_eq!(from_hyper_error(&error), RecoveryInfo::retry());
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn remote_non_refused_resets_are_not_retryable() {
+    async fn retryable_remote_resets_are_retryable() {
         for reason in [
-            h2::Reason::NO_ERROR,
-            h2::Reason::CANCEL,
-            h2::Reason::PROTOCOL_ERROR,
+            h2::Reason::REFUSED_STREAM,
             h2::Reason::INTERNAL_ERROR,
             h2::Reason::ENHANCE_YOUR_CALM,
-            h2::Reason::HTTP_1_1_REQUIRED,
+            h2::Reason::CANCEL,
         ] {
             let error = hyper_error_from_remote_reset(reason).await;
             let h2_error = h2_source(&error);
 
-            // The real server emits a wire RST_STREAM, which lets the tests
-            // prove that a remote reset alone does not imply retryability.
+            assert!(h2_error.is_reset());
+            assert!(!h2_error.is_go_away());
+            assert!(h2_error.is_remote());
+            assert_eq!(h2_error.reason(), Some(reason));
+            assert_eq!(from_hyper_error(&error), RecoveryInfo::retry());
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn non_retryable_remote_resets_are_not_retryable() {
+        for reason in [
+            h2::Reason::NO_ERROR,
+            h2::Reason::PROTOCOL_ERROR,
+            h2::Reason::FLOW_CONTROL_ERROR,
+            h2::Reason::FRAME_SIZE_ERROR,
+            h2::Reason::COMPRESSION_ERROR,
+            h2::Reason::INADEQUATE_SECURITY,
+            h2::Reason::HTTP_1_1_REQUIRED,
+            h2::Reason::SETTINGS_TIMEOUT,
+            h2::Reason::from(0xff),
+        ] {
+            let error = hyper_error_from_remote_reset(reason).await;
+            let h2_error = h2_source(&error);
+
             assert!(h2_error.is_reset());
             assert!(!h2_error.is_go_away());
             assert!(h2_error.is_remote());
@@ -298,19 +327,33 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn remote_graceful_goaway_from_scripted_peer_is_retryable() {
-        let error = h2_error_from_scripted_goaway(h2::Reason::NO_ERROR).await;
+    async fn retryable_remote_goaways_from_scripted_peer_are_retryable() {
+        for reason in [
+            h2::Reason::NO_ERROR,
+            h2::Reason::INTERNAL_ERROR,
+            h2::Reason::ENHANCE_YOUR_CALM,
+            h2::Reason::SETTINGS_TIMEOUT,
+        ] {
+            let error = h2_error_from_scripted_goaway(reason).await;
 
-        assert!(!error.is_reset());
-        assert!(error.is_go_away());
-        assert!(error.is_remote());
-        assert_eq!(error.reason(), Some(h2::Reason::NO_ERROR));
-        assert_eq!(from_h2_error(&error), RecoveryInfo::retry());
+            assert!(!error.is_reset());
+            assert!(error.is_go_away());
+            assert!(error.is_remote());
+            assert_eq!(error.reason(), Some(reason));
+            assert_eq!(from_h2_error(&error), RecoveryInfo::retry());
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn remote_non_graceful_goaways_from_scripted_peer_are_not_retryable() {
-        for reason in [h2::Reason::PROTOCOL_ERROR, h2::Reason::REFUSED_STREAM] {
+    async fn non_retryable_remote_goaways_from_scripted_peer_are_not_retryable() {
+        for reason in [
+            h2::Reason::PROTOCOL_ERROR,
+            h2::Reason::REFUSED_STREAM,
+            h2::Reason::INADEQUATE_SECURITY,
+            h2::Reason::HTTP_1_1_REQUIRED,
+            h2::Reason::CANCEL,
+            h2::Reason::from(0xff),
+        ] {
             let error = h2_error_from_scripted_goaway(reason).await;
 
             assert!(!error.is_reset());
