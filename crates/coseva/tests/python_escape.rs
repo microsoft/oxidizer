@@ -192,7 +192,7 @@ fn an_escaped_carriage_return_counts_toward_the_field_limit() {
 #[test]
 fn an_escape_that_collides_with_structure_is_rejected() {
     for escape in *b",\"\n" {
-        let format = FormatOptions::CSV.escape(Escape::Unquoted(escape));
+        let format = FormatOptions::CSV.escape(Escape::Unquoted(escape)).quoting(Quoting::Never);
         assert!(
             SliceReader::with_options(b"a,b\n", format, ParseOptions::new()).is_err(),
             "escape {escape:?} collides with a structural byte and must be rejected",

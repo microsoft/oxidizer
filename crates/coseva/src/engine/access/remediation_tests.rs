@@ -152,6 +152,23 @@ fn metadata_lookups_use_folded_lines_and_scan_no_already_located_prefix() {
 }
 
 #[test]
+fn location_after_rewind_counts_only_lines_before_the_current_record() {
+    let input = b"skip\n\"a\nb\"\nlast\n";
+    let mut engine = Engine::from_config(input, ParserSettings::unheaded(Dialect::CSV, Limits::DEFAULT));
+    engine.seek_to(5, 2, 1);
+    for _ in 0..2 {
+        assert!(engine.advance::<Dynamic>(input).unwrap());
+        engine.settle::<Dynamic>(input).unwrap();
+    }
+    engine.finish_line_fold(input);
+    assert_eq!(engine.location(input).line, 5);
+
+    engine.rewind_to_current();
+    let position = engine.location(input);
+    assert_eq!((position.byte, position.line, position.record), (11, 4, 2));
+}
+
+#[test]
 fn per_row_bookmarks_do_not_rescan_folded_rows() {
     for rows in [256, 512, 1024, 2048] {
         let input = b"abc,def\n".repeat(rows);
