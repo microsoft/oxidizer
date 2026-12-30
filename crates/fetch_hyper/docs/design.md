@@ -17,22 +17,15 @@ An explicit `HttpError` recovery classification takes precedence over
 transport-specific causes. This preserves classifications assigned by callers
 and higher layers.
 
-The Hyper transport classifies transient Hyper lifecycle failures, retryable
-I/O error kinds, and selected remote HTTP/2 failures as retryable. It classifies
-remote `RST_STREAM` errors with `REFUSED_STREAM`, `INTERNAL_ERROR`,
-`ENHANCE_YOUR_CALM`, or `CANCEL` as retryable. It classifies remote `GOAWAY`
-errors with `NO_ERROR`, `INTERNAL_ERROR`, `ENHANCE_YOUR_CALM`, or
-`SETTINGS_TIMEOUT` as retryable. It also classifies bare representations of
-`REFUSED_STREAM`, `INTERNAL_ERROR`, `ENHANCE_YOUR_CALM`, or `CANCEL` as
-retryable because Hyper uses them when it observes a reset while piping a
-request body. The transport finds retryable I/O errors inside both
-`hyper::Error` and `h2::Error`.
+The Hyper transport classifies transient transport failures as retryable:
+transient Hyper lifecycle failures, retryable I/O errors (including those
+wrapped inside Hyper or HTTP/2 errors), and remote HTTP/2 connection or stream
+failures that indicate graceful shutdown, refusal, cancellation, overload, or
+transient peer errors.
 
-All other HTTP/2 failures are permanent. This includes `NO_ERROR` resets;
-protocol, flow-control, frame-size, and compression errors; closed streams;
-connection and security errors; HTTP/1.1 migration; `GOAWAY` reasons such as
-`REFUSED_STREAM` and `CANCEL`; unknown reasons; and local resets or
-`GOAWAY` errors.
+All other HTTP/2 failures are permanent, including local errors, protocol or
+security violations, unsupported version-migration requirements, and
+unrecognized reasons.
 
 `RecoveryInfo::retry()` reports a transient transport failure. It does not
 promise that the peer did not process a request. The HTTP replay policy in
