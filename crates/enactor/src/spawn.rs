@@ -3,7 +3,6 @@
 
 //! Builder for actor spawn options.
 
-use std::any::type_name;
 use std::fmt;
 use std::marker::PhantomData;
 use std::num::NonZeroUsize;
@@ -74,24 +73,16 @@ use crate::{
 /// }
 /// ```
 // `S` tracks the stream, and `T` tracks whether a thread was explicitly set.
+#[derive(derive_more::Debug)]
 pub struct ActorBuilder<'sys, S = NoStream, T = NoThread> {
+    #[debug(skip)]
     system: &'sys ActorSystem,
     thread: Option<Thread>,
     capacity: NonZeroUsize,
     supervisor: Option<Supervisor>,
     stream: S,
+    #[debug(skip)]
     thread_state: PhantomData<T>,
-}
-
-impl<S: fmt::Debug, T> fmt::Debug for ActorBuilder<'_, S, T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct(short_type_name::<Self>())
-            .field("thread", &self.thread)
-            .field("capacity", &self.capacity)
-            .field("supervisor", &self.supervisor)
-            .field("stream", &self.stream)
-            .finish_non_exhaustive()
-    }
 }
 
 impl<'sys> ActorBuilder<'sys, NoStream> {
@@ -156,7 +147,7 @@ impl<'sys, T> ActorBuilder<'sys, NoStream, T> {
             thread: self.thread,
             capacity: self.capacity,
             supervisor: self.supervisor,
-            stream: WithStream(Box::pin(stream)),
+            stream: WithStream { stream: Box::pin(stream) },
             thread_state: PhantomData,
         }
     }
@@ -327,7 +318,7 @@ impl<M: Message> ActorBuilder<'_, WithStream<M>> {
     {
         let dispatched = self
             .system
-            .dispatch(self.capacity, actor, Some(self.stream.0), self.supervisor.clone());
+            .dispatch(self.capacity, actor, Some(self.stream.stream), self.supervisor.clone());
         SpawnedActor::new(self.system, dispatched, self.supervisor)
     }
 }
@@ -378,9 +369,14 @@ impl<M: Message, T> ActorBuilder<'_, WithStream<M>, T> {
         A: Actor<Message = M>,
         D: ThreadAware + 'static,
     {
-        let dispatched = self
-            .system
-            .dispatch_with(self.thread, self.capacity, data, make, Some(self.stream.0), self.supervisor.clone());
+        let dispatched = self.system.dispatch_with(
+            self.thread,
+            self.capacity,
+            data,
+            make,
+            Some(self.stream.stream),
+            self.supervisor.clone(),
+        );
         SpawnedActor::new(self.system, dispatched, self.supervisor)
     }
 }
@@ -597,12 +593,10 @@ pub struct WithThread;
 pub struct NoStream;
 
 /// Builder state: a message stream is set. See [`ActorBuilder::stream`].
-pub struct WithStream<M: Message>(MessageStream<M>);
-
-impl<M: Message> fmt::Debug for WithStream<M> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct(short_type_name::<Self>()).finish_non_exhaustive()
-    }
+#[derive(derive_more::Debug)]
+pub struct WithStream<M: Message> {
+    #[debug(skip)]
+    stream: MessageStream<M>,
 }
 
 /// An actor handle that also knows the worker and can wait for the end.
@@ -1123,12 +1117,4 @@ fn exit_of(result: Result<Unaware<LoopExit>, JoinError>) -> ActorExit {
         // Arty reports a task that shutdown canceled, or that it rejected, without a panic.
         Err(_) => ActorExit::Aborted,
     }
-}
-
-/// Returns the name of `T` without its module path or type arguments, such
-/// as `ActorBuilder`.
-fn short_type_name<T: ?Sized>() -> &'static str {
-    let name = type_name::<T>();
-    let name = name.split_once('<').map_or(name, |(path, _arguments)| path);
-    name.rsplit_once("::").map_or(name, |(_module, short)| short)
 }

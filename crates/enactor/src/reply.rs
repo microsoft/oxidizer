@@ -3,8 +3,6 @@
 
 //! Reply handles for ask responses.
 
-use std::fmt;
-
 use performables::sync::channel;
 
 /// Sends one answer back to the caller of an ask.
@@ -35,13 +33,10 @@ use performables::sync::channel;
 ///     }
 /// }
 /// ```
-pub struct Reply<T>(channel::OneshotSender<T>);
-
-/// Prints no value, so the answer type needs no `Debug` impl.
-impl<T> fmt::Debug for Reply<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Reply").finish_non_exhaustive()
-    }
+#[derive(derive_more::Debug)]
+pub struct Reply<T> {
+    #[debug(skip)]
+    sender: channel::OneshotSender<T>,
 }
 
 impl<T> Reply<T> {
@@ -70,8 +65,8 @@ impl<T> Reply<T> {
     /// }
     /// ```
     pub fn channel() -> (Self, channel::OneshotReceiver<T>) {
-        let (tx, rx) = channel::oneshot();
-        (Self(tx), rx)
+        let (sender, receiver) = channel::oneshot();
+        (Self { sender }, receiver)
     }
 
     /// Sends the answer to the caller.
@@ -103,6 +98,6 @@ impl<T> Reply<T> {
     /// }
     /// ```
     pub fn send(self, value: T) -> Result<(), performables::Error<T>> {
-        self.0.send(value)
+        self.sender.send(value)
     }
 }

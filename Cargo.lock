@@ -1805,6 +1805,7 @@ dependencies = [
  "benchmarking",
  "bolero",
  "criterion",
+ "derive_more",
  "futures",
  "ohno 0.5.4",
  "performables",
