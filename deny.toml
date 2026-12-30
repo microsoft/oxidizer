@@ -34,6 +34,8 @@ exceptions = [
     { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
     # `xxhash-rust` is a workspace dependency licensed under the OSI-approved Boost Software License 1.0.
     { crate = "xxhash-rust", allow = ["BSL-1.0"] },
+    # `borrow-or-share` (used by `fluent-uri`) uses the OSI-approved MIT No Attribution license.
+    { crate = "borrow-or-share", allow = ["MIT-0"] },
 ]
 
 # >>> anvil-managed: anvil-deny-bans

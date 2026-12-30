@@ -6,7 +6,7 @@
 use std::hash::{Hash, Hasher};
 use std::{fmt, str};
 
-use fluent_uri::Uri;
+use fluent_uri::UriRef;
 
 use crate::{DecodeError, FieldName, FieldValue, FieldValueRef, SingleValueField};
 
@@ -457,7 +457,7 @@ fn has_authority_altering_backslash(raw: &str, normalized: &str, ranges: &Compon
 #[inline(never)]
 fn validate_general_reference(value: &str) -> Result<ComponentRanges, DecodeError> {
     validate_general_reference_len(value.len())?;
-    Uri::parse(value)
+    UriRef::parse(value)
         .map(|parsed| ComponentRanges::from_parsed(&parsed))
         .map_err(|_invalid| invalid())
 }
