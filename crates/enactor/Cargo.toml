@@ -47,6 +47,7 @@ all-features = true
 
 [dependencies]
 arty = { workspace = true, features = ["rt"] }
+derive_more = { workspace = true, features = ["debug"] }
 futures = { workspace = true, features = ["std"] }
 ohno = { workspace = true }
 performables = { workspace = true }

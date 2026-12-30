@@ -71,17 +71,13 @@ use crate::{ActorId, AskError, Message, Reply, TellError};
 ///     Ok(())
 /// }
 /// ```
+#[derive(derive_more::Debug)]
 pub struct ActorRef<M: Message> {
     id: ActorId,
+    #[debug(skip)]
     message_tx: Sender<M>,
+    #[debug(skip)]
     control_tx: Sender<Signal>,
-}
-
-/// Prints the id of the actor, so the message type needs no `Debug` impl.
-impl<M: Message> fmt::Debug for ActorRef<M> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ActorRef").field("id", &self.id).finish_non_exhaustive()
-    }
 }
 
 impl<M: Message> Clone for ActorRef<M> {
