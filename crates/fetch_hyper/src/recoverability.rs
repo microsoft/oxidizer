@@ -365,6 +365,64 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn h2_user_error_without_reason_is_not_retryable() {
+        let (client_io, _peer) = tokio::io::duplex(4096);
+        let (mut sender, _connection) = h2::client::handshake(client_io).await.unwrap();
+        let request = http::Request::builder()
+            .uri(TEST_URI)
+            .header(http::header::CONNECTION, "close")
+            .body(())
+            .unwrap();
+
+        let error = sender.send_request(request, true).unwrap_err();
+
+        assert!(error.get_io().is_none());
+        assert_eq!(error.reason(), None);
+        assert!(!error.is_reset());
+        assert!(!error.is_go_away());
+        assert!(!error.is_remote());
+        assert_eq!(from_h2_error(&error), RecoveryInfo::never());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn retryable_local_resets_are_not_retryable() {
+        for reason in [
+            h2::Reason::REFUSED_STREAM,
+            h2::Reason::INTERNAL_ERROR,
+            h2::Reason::ENHANCE_YOUR_CALM,
+            h2::Reason::CANCEL,
+        ] {
+            let error = h2_error_from_local_reset(reason).await;
+
+            assert!(error.get_io().is_none());
+            assert_eq!(error.reason(), Some(reason));
+            assert!(error.is_reset());
+            assert!(!error.is_go_away());
+            assert!(!error.is_remote());
+            assert_eq!(from_h2_error(&error), RecoveryInfo::never());
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn retryable_local_goaways_are_not_retryable() {
+        for reason in [
+            h2::Reason::NO_ERROR,
+            h2::Reason::INTERNAL_ERROR,
+            h2::Reason::ENHANCE_YOUR_CALM,
+            h2::Reason::SETTINGS_TIMEOUT,
+        ] {
+            let error = h2_error_from_local_goaway(reason).await;
+
+            assert!(error.get_io().is_none());
+            assert_eq!(error.reason(), Some(reason));
+            assert!(!error.is_reset());
+            assert!(error.is_go_away());
+            assert!(!error.is_remote());
+            assert_eq!(from_h2_error(&error), RecoveryInfo::never());
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn local_http2_protocol_error_is_not_retryable() {
         let (client_io, mut peer) = tokio::io::duplex(4096);
         let (sender, connection) = h2::client::handshake(client_io).await.unwrap();
@@ -530,6 +588,36 @@ mod tests {
         let error = response.await.unwrap_err();
         peer.await.unwrap();
         driver.abort();
+        error
+    }
+
+    async fn h2_error_from_local_reset(reason: h2::Reason) -> h2::Error {
+        let (client_io, _peer) = tokio::io::duplex(4096);
+        let (mut sender, _connection) = h2::client::handshake(client_io).await.unwrap();
+        let (response, mut send_stream) = sender
+            .send_request(http::Request::builder().uri(TEST_URI).body(()).unwrap(), false)
+            .unwrap();
+
+        send_stream.send_reset(reason);
+        response.await.unwrap_err()
+    }
+
+    async fn h2_error_from_local_goaway(reason: h2::Reason) -> h2::Error {
+        let (client_io, server_io) = tokio::io::duplex(4096);
+        let (client, server) = tokio::join!(h2::client::handshake(client_io), h2::server::handshake(server_io));
+        let (mut sender, client_connection) = client.unwrap();
+        let mut server_connection = server.unwrap();
+        let client_driver = tokio::spawn(client_connection);
+        let (_response, _send_stream) = sender
+            .send_request(http::Request::builder().uri(TEST_URI).body(()).unwrap(), false)
+            .unwrap();
+        let (request, _respond) = server_connection.accept().await.unwrap().unwrap();
+        let mut receive_stream = request.into_body();
+
+        server_connection.abrupt_shutdown(reason);
+        let error = receive_stream.data().await.unwrap().unwrap_err();
+
+        client_driver.abort();
         error
     }
 
