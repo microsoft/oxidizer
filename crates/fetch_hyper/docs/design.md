@@ -30,4 +30,7 @@ unrecognized reasons.
 `RecoveryInfo::retry()` reports a transient transport failure. It does not
 promise that the peer did not process a request. The HTTP replay policy in
 `seatbelt_http`, as used by `fetch`, decides whether a non-idempotent request
-can be replayed.
+can be replayed. Higher-layer resilience policies, including `seatbelt`'s
+circuit breaker in `fetch`, also count `RecoveryInfo::retry()` as a failure
+for origin health accounting, even when the replay policy does not retry the
+request.
