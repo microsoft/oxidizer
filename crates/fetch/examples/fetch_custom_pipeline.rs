@@ -15,7 +15,7 @@ use http::StatusCode;
 use layered::Stack;
 use seatbelt::timeout::Timeout;
 
-#[tokio::main]
+#[arty::main]
 async fn main() -> Result<(), ohno::AppError> {
     let client = HttpClient::builder_fake(StatusCode::OK, FakeDeps::default())
         // Add a timeout layer around the dispatch handler.

@@ -19,7 +19,7 @@ struct CrateUrl {
     crate_name: EscapedString,
 }
 
-#[tokio::main]
+#[arty::main]
 async fn main() -> Result<(), ohno::AppError> {
     let crate_name = EscapedString::from_static("serde");
 

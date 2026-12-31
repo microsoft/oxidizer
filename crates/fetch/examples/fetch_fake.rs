@@ -7,7 +7,7 @@ use fetch::fake::FakeHandler;
 use fetch::{HttpClient, HttpResponseBuilder};
 use http::StatusCode;
 
-#[tokio::main]
+#[arty::main]
 async fn main() -> Result<(), ohno::AppError> {
     let fake_handler = FakeHandler::from_fn(|req| {
         println!("fake handler called for request, url: {}", req.uri());

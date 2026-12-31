@@ -12,7 +12,7 @@
 //! # Usage
 //!
 //! ```sh
-//! cargo run -p fetch --example fetch_mtls --features fetch/tokio,fetch/rustls -- --cert client.pem --key client-key.pem --url https://example.com/api
+//! cargo run -p fetch --example fetch_mtls --features fetch/arty,fetch/rustls -- --cert client.pem --key client-key.pem --url https://example.com/api
 //! ```
 //!
 //! For testing, generate a self-signed client certificate:
@@ -23,7 +23,10 @@
 use std::process;
 
 use argh::FromArgs;
+use arty::task::Context;
+use bytesbuf::mem::GlobalPool;
 use fetch::HttpClient;
+use fetch::arty::ArtyDeps;
 use fetch::tls::{ClientIdentity, TlsOptions};
 use serde_json::Value;
 use tracing::info;
@@ -50,8 +53,8 @@ struct Args {
 /// Maximum number of redirected requests after the initial request.
 const MAX_REDIRECTS: u32 = 10;
 
-#[tokio::main]
-async fn main() -> Result<(), ohno::AppError> {
+#[arty::main]
+async fn main(cx: Context) -> Result<(), ohno::AppError> {
     utils::init_tracing();
 
     // The CI example runner supplies no arguments. Exit before argh reports missing arguments.
@@ -75,13 +78,9 @@ async fn main() -> Result<(), ohno::AppError> {
 
     // Build a rustls client with the client identity.
     // The sink prints the request events and the connection events.
-    let client = HttpClient::builder_tokio(fetch::tokio::TokioDeps::new(
-        &tick::Clock::new_tokio(),
-        bytesbuf::mem::GlobalPool::new(),
-        utils::print_sink(),
-    ))
-    .tls_options(TlsOptions::builder_rustls().client_identity(identity).build())
-    .build();
+    let client = HttpClient::builder_arty(ArtyDeps::from_context(&cx, GlobalPool::new(), utils::print_sink()))
+        .tls_options(TlsOptions::builder_rustls().client_identity(identity).build())
+        .build();
 
     let mut url = args.url;
 

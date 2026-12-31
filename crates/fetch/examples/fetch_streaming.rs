@@ -5,12 +5,13 @@
 
 use std::io::{BufWriter, Write};
 
+use arty::task::Context;
 use fetch::HttpClient;
 use futures::TryStreamExt;
 
-#[tokio::main]
-async fn main() -> Result<(), ohno::AppError> {
-    let client = HttpClient::new_tokio();
+#[arty::main]
+async fn main(cx: Context) -> Result<(), ohno::AppError> {
+    let client = HttpClient::new_arty(&cx);
 
     // Send a GET request and read the body as a stream.
     let body = client.get("https://example.com").fetch().await?.into_body();

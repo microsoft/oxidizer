@@ -102,7 +102,7 @@ mod api {
     }
 }
 
-#[tokio::main]
+#[arty::main]
 async fn main() -> Result<(), AppError> {
     let crate_name = EscapedString::from_static("serde");
 

@@ -243,7 +243,7 @@ required-features = ["arty", "rustls"]
 
 [[example]]
 name = "fetch_native_tls"
-required-features = ["native-tls", "tokio"]
+required-features = ["arty", "native-tls"]
 
 [[example]]
 name = "fetch_custom"
@@ -262,11 +262,11 @@ required-features = ["test-util"]
 
 [[example]]
 name = "fetch_native_tls_mtls"
-required-features = ["native-tls", "tokio"]
+required-features = ["arty", "native-tls"]
 
 [[example]]
 name = "fetch_advanced"
-required-features = ["tokio", "rustls"]
+required-features = ["arty", "rustls"]
 
 [[example]]
 name = "fetch_api_with_templated_uri"
@@ -274,11 +274,11 @@ required-features = ["test-util", "json"]
 
 [[example]]
 name = "fetch_app"
-required-features = ["tokio", "rustls"]
+required-features = ["arty", "rustls"]
 
 [[example]]
 name = "fetch_connection_scaling"
-required-features = ["tokio", "rustls"]
+required-features = ["arty", "rustls"]
 
 [[example]]
 name = "fetch_decompression"
@@ -290,11 +290,11 @@ required-features = ["test-util", "json"]
 
 [[example]]
 name = "fetch_minimal_pipeline"
-required-features = ["tokio", "rustls"]
+required-features = ["arty", "rustls"]
 
 [[example]]
 name = "fetch_mtls"
-required-features = ["tokio", "rustls"]
+required-features = ["arty", "rustls"]
 
 [[example]]
 name = "fetch_pooling"
@@ -302,7 +302,7 @@ required-features = ["test-util"]
 
 [[example]]
 name = "fetch_streaming"
-required-features = ["tokio", "rustls"]
+required-features = ["arty", "rustls"]
 
 [[bench]]
 harness = false

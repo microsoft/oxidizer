@@ -37,7 +37,7 @@
 //! performs I/O at the end of the request pipeline. Resilience, telemetry, routing, logging, and
 //! retries run above that handler.
 //!
-//! - Tokio and Arty each have a bundled transport. The Arty integration does not require
+//! - Arty and Tokio each have a bundled transport. The Arty integration does not require
 //!   `fetch`'s `tokio` feature or a running Tokio compatibility runtime. Shared transport or TLS
 //!   dependencies can still include Tokio crates. A custom transport can support another async
 //!   runtime and I/O implementation.
@@ -56,7 +56,7 @@
 //!
 //! | Feature | `fetch` | `reqwest` |
 //! | ------- | -------------- | --------- |
-//! | Runtime support | Tokio, Arty, and custom runtimes | Tokio on native targets; browser implementation on `wasm32` |
+//! | Runtime support | Arty, Tokio, and custom runtimes | Tokio on native targets; browser implementation on `wasm32` |
 //! | Custom transport or I/O | Built in | Not supported |
 //! | TLS/HTTPS | rustls or native-tls | rustls or native-tls |
 //! | Resilience | Retries and circuit breaking are enabled by default; hedging is built in and optional | Built-in retries; circuit breaking and hedging require external middleware |
@@ -77,34 +77,8 @@
 //!
 //! # Getting Started
 //!
-//! `fetch` ships bundled integrations for Tokio and Arty. Other runtimes can use a custom transport
+//! `fetch` ships bundled integrations for Arty and Tokio. Other runtimes can use a custom transport
 //! through the [`custom`] module.
-//!
-//! ## Tokio
-//!
-//! ```rust,no_run
-//! use fetch::{HttpClient, HttpError};
-//!
-//! # #[cfg(not(all(feature = "tokio", any(feature = "rustls", feature = "native-tls"))))]
-//! # fn main() {}
-//! # #[cfg(all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))]
-//! #[tokio::main]
-//! async fn main() -> Result<(), HttpError> {
-//!     // Create a client with the bundled Tokio transport.
-//!     let client: HttpClient = HttpClient::new_tokio();
-//!
-//!     // Return an error for a `4xx` or `5xx` status, then read the body as text.
-//!     let body: String = client.get("https://example.com").fetch_text_body().await?;
-//!
-//!     println!("response: {body}");
-//!
-//!     Ok(())
-//! }
-//! ```
-//!
-//! `HttpClient::new_tokio` is for examples and demos. It creates an instance-local memory pool
-//! and disables telemetry. Production services should create application-owned dependencies with
-//! `TokioDeps::new` and pass them to `HttpClient::builder_tokio`.
 //!
 //! ## Arty
 //!
@@ -164,6 +138,34 @@
 //! A client built on an Arty worker uses that worker's connection-pool slots. Relocation to
 //! another active worker in the same Arty runtime uses the destination worker's slots. Cloning a
 //! client does not move it to another worker.
+//!
+//! ## Tokio
+//!
+//! Enable the `tokio` feature and a TLS backend described in [TLS Support](#tls-support):
+//!
+//! ```rust,no_run
+//! use fetch::{HttpClient, HttpError};
+//!
+//! # #[cfg(not(all(feature = "tokio", any(feature = "rustls", feature = "native-tls"))))]
+//! # fn main() {}
+//! # #[cfg(all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))]
+//! #[tokio::main]
+//! async fn main() -> Result<(), HttpError> {
+//!     // Create a client with the bundled Tokio transport.
+//!     let client: HttpClient = HttpClient::new_tokio();
+//!
+//!     // Return an error for a `4xx` or `5xx` status, then read the body as text.
+//!     let body: String = client.get("https://example.com").fetch_text_body().await?;
+//!
+//!     println!("response: {body}");
+//!
+//!     Ok(())
+//! }
+//! ```
+//!
+//! `HttpClient::new_tokio` is for examples and demos. It creates an instance-local memory pool
+//! and disables telemetry. Production services should create application-owned dependencies with
+//! `TokioDeps::new` and pass them to `HttpClient::builder_tokio`.
 //!
 //! # Making Requests
 //!
@@ -850,14 +852,15 @@
 //! Both bundled runtime integrations support each TLS backend:
 //!
 //! ```rust,no_run
-//! use fetch::HttpClient;
+//! use arty::task::Context;
+//! use fetch::{HttpClient, HttpError};
 //!
-//! # #[cfg(not(all(feature = "tokio", any(feature = "rustls", feature = "native-tls"))))]
+//! # #[cfg(not(all(feature = "arty", any(feature = "rustls", feature = "native-tls"))))]
 //! # fn main() {}
-//! # #[cfg(all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))]
-//! #[tokio::main]
-//! async fn main() -> Result<(), Box<dyn std::error::Error>> {
-//!     let client = HttpClient::new_tokio();
+//! # #[cfg(all(feature = "arty", any(feature = "rustls", feature = "native-tls")))]
+//! #[arty::main]
+//! async fn main(cx: Context) -> Result<(), HttpError> {
+//!     let client = HttpClient::new_arty(&cx);
 //!
 //!     // Send an HTTPS request.
 //!     let response = client.get("https://www.example.com").fetch_text().await?;
@@ -866,13 +869,7 @@
 //! }
 //! ```
 //!
-//! Enable `tls` to use rustls with Tokio:
-//!
-//! ```toml
-//! fetch = { version = "*", features = ["tls", "tokio"] }
-//! ```
-//!
-//! Or use rustls with Arty:
+//! Enable `tls` to use rustls with Arty:
 //!
 //! ```toml
 //! fetch = { version = "*", features = ["tls", "arty"] }
@@ -881,19 +878,25 @@
 //! neither a running Tokio runtime nor Arty's Tokio compatibility runtime. Shared dependencies
 //! can still include Tokio crates.
 //!
-//! Enable `native-tls` to use native TLS with Tokio:
+//! Or use rustls with Tokio:
 //!
 //! ```toml
-//! fetch = { version = "*", features = ["native-tls", "tokio"] }
+//! fetch = { version = "*", features = ["tls", "tokio"] }
 //! ```
 //!
-//! Or use native TLS with Arty:
+//! Enable `native-tls` to use native TLS with Arty:
 //!
 //! ```toml
 //! fetch = { version = "*", features = ["native-tls", "arty"] }
 //! ```
 //! The native-TLS adapter can resolve Tokio crates without requiring a running Tokio runtime or
 //! Arty's Tokio compatibility runtime.
+//!
+//! Or use native TLS with Tokio:
+//!
+//! ```toml
+//! fetch = { version = "*", features = ["native-tls", "tokio"] }
+//! ```
 //!
 //! If both TLS backends are enabled, rustls is the default. To select a backend for one client, use
 //! `TlsOptions::builder_rustls()` when the `rustls` feature is enabled or
@@ -956,19 +959,19 @@
 //!
 //! ```toml
 //! [dependencies]
-//! fetch = { version = "*", features = ["json", "tokio", "tls", "compression-gzip"] }
+//! fetch = { version = "*", features = ["json", "arty", "tls", "compression-gzip"] }
 //! ```
-//!
-//! - `tokio` enables the Tokio runtime integration. Combine it with `rustls`, `native-tls`, or the
-//!   `tls` alias to provide `HttpClient::builder_tokio`,
-//!   `HttpClient::builder_tokio_with_options`, and related APIs. The bundled transport requires a
-//!   TLS feature even when the client permits HTTP.
 //!
 //! - `arty` enables the Arty runtime integration. It requires no running Tokio runtime or Arty
 //!   Tokio compatibility runtime, but shared transport or TLS dependencies can still include
 //!   Tokio crates. Combining `arty` with a TLS backend exposes `HttpClient::builder_arty`,
 //!   `HttpClient::new_arty`, and the `arty` module. The bundled transport requires a TLS backend
 //!   even when the client permits plain HTTP.
+//!
+//! - `tokio` enables the Tokio runtime integration. Combine it with `rustls`, `native-tls`, or the
+//!   `tls` alias to provide `HttpClient::builder_tokio`,
+//!   `HttpClient::builder_tokio_with_options`, and related APIs. The bundled transport requires a
+//!   TLS feature even when the client permits HTTP.
 //!
 //! - `json` enables JSON serialization and deserialization. It provides methods such as
 //!   `HttpRequestBuilder::json` and `HttpRequestBuilder::fetch_json`.
@@ -1009,7 +1012,7 @@
 //! - `compression-all` enables all four compression features. Use
 //!   [`DecompressionFormat::ALL`](options::DecompressionFormat::ALL) to request decompression with all of them.
 //!
-//! > **Note**: Enable `tokio` or `arty` together with `tls` (or `native-tls`) for HTTPS with a bundled transport. Enable `json` for JSON APIs.
+//! > **Note**: Enable `arty` or `tokio` together with `tls` (or `native-tls`) for HTTPS with a bundled transport. Enable `json` for JSON APIs.
 pub use ::http::{Extensions, HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, Version};
 pub use http_extensions::routing;
 pub use seatbelt::{Recovery, RecoveryInfo};
