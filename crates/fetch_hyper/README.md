@@ -41,11 +41,11 @@ The runtime is supplied by the caller via an [`anyspawn::Spawner`][__link6].
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/fetch_hyper">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbJFaox535TjMbSwi3dqT6OAcbEwpXUExH_uQbf0lKBHkpAm9hZISCaGFueXNwYXduZjAuMTQuMYJrZmV0Y2hfaHlwZXJmMC4xNS4xgm1mZXRjaF9vcHRpb25zZTAuMi44gm9odHRwX2V4dGVuc2lvbnNmMC4xNy4y
- [__link0]: https://docs.rs/fetch_hyper/0.15.1/fetch_hyper/?search=HyperTransportBuilder
- [__link1]: https://docs.rs/fetch_hyper/0.15.1/fetch_hyper/?search=Connect
- [__link2]: https://docs.rs/fetch_options/0.2.8/fetch_options/?search=TransportOptions
- [__link3]: https://docs.rs/fetch_hyper/0.15.1/fetch_hyper/?search=HyperTransport
- [__link4]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=RequestHandler
- [__link5]: https://docs.rs/fetch_hyper/0.15.1/fetch_hyper/?search=HyperTransportBuilder::build
- [__link6]: https://docs.rs/anyspawn/0.14.1/anyspawn/?search=Spawner
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbJFaox535TjMbSwi3dqT6OAcbEwpXUExH_uQbf0lKBHkpAm9hZISCaGFueXNwYXduZjAuMTQuMoJrZmV0Y2hfaHlwZXJmMC4xNS4ygm1mZXRjaF9vcHRpb25zZTAuMi45gm9odHRwX2V4dGVuc2lvbnNmMC4xNy4z
+ [__link0]: https://docs.rs/fetch_hyper/0.15.2/fetch_hyper/?search=HyperTransportBuilder
+ [__link1]: https://docs.rs/fetch_hyper/0.15.2/fetch_hyper/?search=Connect
+ [__link2]: https://docs.rs/fetch_options/0.2.9/fetch_options/?search=TransportOptions
+ [__link3]: https://docs.rs/fetch_hyper/0.15.2/fetch_hyper/?search=HyperTransport
+ [__link4]: https://docs.rs/http_extensions/0.17.3/http_extensions/?search=RequestHandler
+ [__link5]: https://docs.rs/fetch_hyper/0.15.2/fetch_hyper/?search=HyperTransportBuilder::build
+ [__link6]: https://docs.rs/anyspawn/0.14.2/anyspawn/?search=Spawner

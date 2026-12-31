@@ -4,7 +4,7 @@
 [package]
 name = "fetch_mio"
 description = "Mio-based TCP connector for the fetch Hyper transport on the Arty runtime."
-version = "0.1.0"
+version = "0.1.1"
 readme = "README.md"
 keywords = ["oxidizer", "fetch", "arty", "mio", "hyper"]
 categories = ["network-programming", "asynchronous"]

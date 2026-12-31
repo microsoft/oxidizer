@@ -512,30 +512,30 @@ uniformly via [`Labeled::label`][__link26].
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/ohno">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbhkURh6pA2MwbyZGUqknUsJUbvB-aNraq4ZobFl8nBhshv-xhZIKCZG9obm9lMC41LjeCa29obm9fbWFjcm9zZTAuNS43
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbhkURh6pA2MwbyZGUqknUsJUbvB-aNraq4ZobFl8nBhshv-xhZIKCZG9obm9lMC42LjCCa29obm9fbWFjcm9zZTAuNi4w
  [__link0]: https://doc.rust-lang.org/stable/std/?search=fmt::Display
  [__link1]: https://doc.rust-lang.org/stable/std/?search=fmt::Debug
  [__link10]: https://doc.rust-lang.org/stable/std/macro.unreachable.html
  [__link11]: https://doc.rust-lang.org/stable/std/?search=error::Error::source
  [__link12]: https://doc.rust-lang.org/std/backtrace/index.html#environment-variables
- [__link13]: https://docs.rs/ohno/0.5.7/ohno/?search=ErrorExt::message
- [__link14]: https://docs.rs/ohno/0.5.7/ohno/?search=OhnoCore
+ [__link13]: https://docs.rs/ohno/0.6.0/ohno/?search=ErrorExt::message
+ [__link14]: https://docs.rs/ohno/0.6.0/ohno/?search=OhnoCore
  [__link15]: https://doc.rust-lang.org/stable/std/?search=error::Error::source
- [__link16]: https://docs.rs/ohno_macros/0.5.7/ohno_macros/?search=enrich_err
- [__link17]: https://docs.rs/ohno_macros/0.5.7/ohno_macros/?search=enrich_err
- [__link18]: https://docs.rs/ohno/0.5.7/ohno/?search=Enrichable
- [__link19]: https://docs.rs/ohno/0.5.7/ohno/?search=AppError
- [__link2]: https://docs.rs/ohno/0.5.7/ohno/?search=ErrorExt
- [__link20]: https://docs.rs/ohno/0.5.7/ohno/?search=AppError
- [__link21]: https://docs.rs/ohno/0.5.7/ohno/?search=ErrorLabel
- [__link22]: https://docs.rs/ohno/0.5.7/ohno/?search=ErrorLabel::from_error_chain
+ [__link16]: https://docs.rs/ohno_macros/0.6.0/ohno_macros/?search=enrich_err
+ [__link17]: https://docs.rs/ohno_macros/0.6.0/ohno_macros/?search=enrich_err
+ [__link18]: https://docs.rs/ohno/0.6.0/ohno/?search=Enrichable
+ [__link19]: https://docs.rs/ohno/0.6.0/ohno/?search=AppError
+ [__link2]: https://docs.rs/ohno/0.6.0/ohno/?search=ErrorExt
+ [__link20]: https://docs.rs/ohno/0.6.0/ohno/?search=AppError
+ [__link21]: https://docs.rs/ohno/0.6.0/ohno/?search=ErrorLabel
+ [__link22]: https://docs.rs/ohno/0.6.0/ohno/?search=ErrorLabel::from_error_chain
  [__link23]: https://doc.rust-lang.org/stable/std/?search=error::Error::source
- [__link24]: https://docs.rs/ohno/0.5.7/ohno/?search=ErrorLabel
- [__link25]: https://docs.rs/ohno/0.5.7/ohno/?search=Labeled
- [__link26]: https://docs.rs/ohno/0.5.7/ohno/?search=Labeled::label
- [__link3]: https://docs.rs/ohno/0.5.7/ohno/?search=OhnoCore
- [__link4]: https://docs.rs/ohno/0.5.7/ohno/?search=AppError
- [__link5]: https://docs.rs/ohno/0.5.7/ohno/?search=OhnoCore
+ [__link24]: https://docs.rs/ohno/0.6.0/ohno/?search=ErrorLabel
+ [__link25]: https://docs.rs/ohno/0.6.0/ohno/?search=Labeled
+ [__link26]: https://docs.rs/ohno/0.6.0/ohno/?search=Labeled::label
+ [__link3]: https://docs.rs/ohno/0.6.0/ohno/?search=OhnoCore
+ [__link4]: https://docs.rs/ohno/0.6.0/ohno/?search=AppError
+ [__link5]: https://docs.rs/ohno/0.6.0/ohno/?search=OhnoCore
  [__link6]: https://doc.rust-lang.org/stable/std/?search=error::Error
  [__link7]: https://doc.rust-lang.org/stable/std/?search=fmt::Display
  [__link8]: https://doc.rust-lang.org/stable/std/?search=fmt::Debug

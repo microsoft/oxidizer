@@ -884,66 +884,66 @@ selects it and the client applies the options with
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/fetch">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbtUT7x9ZSVWMbctLEp50WwcUbDLjkVgO-Fc4bm2V7N_EseMphZIOCZWZldGNoZjAuMjMuMoJvaHR0cF9leHRlbnNpb25zZjAuMTcuMoJtdGVtcGxhdGVkX3VyaWUwLjguMQ
- [__link0]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpClient
- [__link1]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=RequestHandler
- [__link10]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpClient::put
- [__link11]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpClient::delete
- [__link12]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpClient::request
- [__link13]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=HttpRequestBuilder
- [__link14]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpClientBuilder::base_uri
- [__link15]: https://docs.rs/templated_uri/0.8.1/templated_uri/?search=BaseUri
- [__link16]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=HttpRequestBuilder::fetch
- [__link17]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=HttpResponse
- [__link18]: https://docs.rs/fetch/0.23.2/fetch/?search=http::Response
- [__link19]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=HttpResponse::ensure_success
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbtUT7x9ZSVWMbctLEp50WwcUbDLjkVgO-Fc4bm2V7N_EseMphZIOCZWZldGNoZjAuMjQuMIJvaHR0cF9leHRlbnNpb25zZjAuMTcuM4JtdGVtcGxhdGVkX3VyaWUwLjguMg
+ [__link0]: https://docs.rs/fetch/0.24.0/fetch/?search=HttpClient
+ [__link1]: https://docs.rs/http_extensions/0.17.3/http_extensions/?search=RequestHandler
+ [__link10]: https://docs.rs/fetch/0.24.0/fetch/?search=HttpClient::put
+ [__link11]: https://docs.rs/fetch/0.24.0/fetch/?search=HttpClient::delete
+ [__link12]: https://docs.rs/fetch/0.24.0/fetch/?search=HttpClient::request
+ [__link13]: https://docs.rs/http_extensions/0.17.3/http_extensions/?search=HttpRequestBuilder
+ [__link14]: https://docs.rs/fetch/0.24.0/fetch/?search=HttpClientBuilder::base_uri
+ [__link15]: https://docs.rs/templated_uri/0.8.2/templated_uri/?search=BaseUri
+ [__link16]: https://docs.rs/http_extensions/0.17.3/http_extensions/?search=HttpRequestBuilder::fetch
+ [__link17]: https://docs.rs/http_extensions/0.17.3/http_extensions/?search=HttpResponse
+ [__link18]: https://docs.rs/fetch/0.24.0/fetch/?search=http::Response
+ [__link19]: https://docs.rs/http_extensions/0.17.3/http_extensions/?search=HttpResponse::ensure_success
  [__link2]: https://docs.rs/reqwest/
- [__link20]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=HttpResponse::status
- [__link21]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=HttpResponse::headers
- [__link22]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=HttpResponse::into_body
- [__link23]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=HttpBody::into_text
- [__link24]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=HttpBody::into_bytes
- [__link25]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=HttpBody::into_json
- [__link26]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpRequestBuilder::fetch_text
- [__link27]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpRequestBuilder::fetch_bytes
- [__link28]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpRequestBuilder::fetch_json
- [__link29]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpRequestBuilder::fetch_json_ref
- [__link3]: https://docs.rs/fetch/0.23.2/fetch/custom/index.html
- [__link30]: https://docs.rs/fetch/0.23.2/fetch/?search=http::Response
- [__link31]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpResponse::ensure_success
- [__link32]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpRequestBuilder::fetch_text_body
- [__link33]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpRequestBuilder::fetch_bytes_body
- [__link34]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpRequestBuilder::fetch_json_body
- [__link35]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=HttpRequestBuilder::headers_mut
- [__link36]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=HttpRequest
- [__link37]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=HttpResponse
+ [__link20]: https://docs.rs/http_extensions/0.17.3/http_extensions/?search=HttpResponse::status
+ [__link21]: https://docs.rs/http_extensions/0.17.3/http_extensions/?search=HttpResponse::headers
+ [__link22]: https://docs.rs/http_extensions/0.17.3/http_extensions/?search=HttpResponse::into_body
+ [__link23]: https://docs.rs/http_extensions/0.17.3/http_extensions/?search=HttpBody::into_text
+ [__link24]: https://docs.rs/http_extensions/0.17.3/http_extensions/?search=HttpBody::into_bytes
+ [__link25]: https://docs.rs/http_extensions/0.17.3/http_extensions/?search=HttpBody::into_json
+ [__link26]: https://docs.rs/fetch/0.24.0/fetch/?search=HttpRequestBuilder::fetch_text
+ [__link27]: https://docs.rs/fetch/0.24.0/fetch/?search=HttpRequestBuilder::fetch_bytes
+ [__link28]: https://docs.rs/fetch/0.24.0/fetch/?search=HttpRequestBuilder::fetch_json
+ [__link29]: https://docs.rs/fetch/0.24.0/fetch/?search=HttpRequestBuilder::fetch_json_ref
+ [__link3]: https://docs.rs/fetch/0.24.0/fetch/custom/index.html
+ [__link30]: https://docs.rs/fetch/0.24.0/fetch/?search=http::Response
+ [__link31]: https://docs.rs/fetch/0.24.0/fetch/?search=HttpResponse::ensure_success
+ [__link32]: https://docs.rs/fetch/0.24.0/fetch/?search=HttpRequestBuilder::fetch_text_body
+ [__link33]: https://docs.rs/fetch/0.24.0/fetch/?search=HttpRequestBuilder::fetch_bytes_body
+ [__link34]: https://docs.rs/fetch/0.24.0/fetch/?search=HttpRequestBuilder::fetch_json_body
+ [__link35]: https://docs.rs/http_extensions/0.17.3/http_extensions/?search=HttpRequestBuilder::headers_mut
+ [__link36]: https://docs.rs/http_extensions/0.17.3/http_extensions/?search=HttpRequest
+ [__link37]: https://docs.rs/http_extensions/0.17.3/http_extensions/?search=HttpResponse
  [__link38]: https://docs.rs/templated_uri/latest/templated_uri/
- [__link39]: https://docs.rs/templated_uri/0.8.1/templated_uri/?search=Uri
- [__link4]: https://docs.rs/fetch/0.23.2/fetch/?search=custom::create_builder
+ [__link39]: https://docs.rs/templated_uri/0.8.2/templated_uri/?search=Uri
+ [__link4]: https://docs.rs/fetch/0.24.0/fetch/?search=custom::create_builder
  [__link40]: https://datatracker.ietf.org/doc/html/rfc6570
- [__link41]: https://docs.rs/templated_uri/0.8.1/templated_uri/?search=Uri
- [__link42]: https://docs.rs/templated_uri/0.8.1/templated_uri/?search=Uri
+ [__link41]: https://docs.rs/templated_uri/0.8.2/templated_uri/?search=Uri
+ [__link42]: https://docs.rs/templated_uri/0.8.2/templated_uri/?search=Uri
  [__link43]: https://docs.rs/templated_uri/latest/templated_uri/trait.PathAndQueryTemplate.html
- [__link44]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpRequestBuilder::json
- [__link45]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpRequestBuilder::fetch_json
- [__link46]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpRequestBuilder::fetch_json_ref
- [__link47]: https://docs.rs/fetch/0.23.2/fetch/?search=Json
- [__link48]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpBody::into_json
- [__link49]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpRequestBuilder::fetch_json_body
+ [__link44]: https://docs.rs/fetch/0.24.0/fetch/?search=HttpRequestBuilder::json
+ [__link45]: https://docs.rs/fetch/0.24.0/fetch/?search=HttpRequestBuilder::fetch_json
+ [__link46]: https://docs.rs/fetch/0.24.0/fetch/?search=HttpRequestBuilder::fetch_json_ref
+ [__link47]: https://docs.rs/fetch/0.24.0/fetch/?search=Json
+ [__link48]: https://docs.rs/fetch/0.24.0/fetch/?search=HttpBody::into_json
+ [__link49]: https://docs.rs/fetch/0.24.0/fetch/?search=HttpRequestBuilder::fetch_json_body
  [__link5]: https://docs.rs/reqwest/
- [__link50]: https://docs.rs/fetch/0.23.2/fetch/?search=Json
- [__link51]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=RequestHandler
- [__link52]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=RequestHandler
+ [__link50]: https://docs.rs/fetch/0.24.0/fetch/?search=Json
+ [__link51]: https://docs.rs/http_extensions/0.17.3/http_extensions/?search=RequestHandler
+ [__link52]: https://docs.rs/http_extensions/0.17.3/http_extensions/?search=RequestHandler
  [__link53]: https://docs.rs/reqwest/
- [__link54]: https://docs.rs/fetch/0.23.2/fetch/custom/index.html
- [__link55]: https://docs.rs/fetch/0.23.2/fetch/?search=custom::create_builder
- [__link56]: https://docs.rs/fetch/0.23.2/fetch/?search=pipeline::StandardRequestPipeline
- [__link57]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpClientBuilder::standard_pipeline
- [__link58]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpClientBuilder::custom_pipeline
- [__link59]: https://docs.rs/fetch/0.23.2/fetch/?search=handlers::Dispatch
+ [__link54]: https://docs.rs/fetch/0.24.0/fetch/custom/index.html
+ [__link55]: https://docs.rs/fetch/0.24.0/fetch/?search=custom::create_builder
+ [__link56]: https://docs.rs/fetch/0.24.0/fetch/?search=pipeline::StandardRequestPipeline
+ [__link57]: https://docs.rs/fetch/0.24.0/fetch/?search=HttpClientBuilder::standard_pipeline
+ [__link58]: https://docs.rs/fetch/0.24.0/fetch/?search=HttpClientBuilder::custom_pipeline
+ [__link59]: https://docs.rs/fetch/0.24.0/fetch/?search=handlers::Dispatch
  [__link6]: https://docs.rs/hyper/
- [__link60]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=RequestHandler
- [__link61]: https://docs.rs/fetch/0.23.2/fetch/?search=fake::FakeHandler
+ [__link60]: https://docs.rs/http_extensions/0.17.3/http_extensions/?search=RequestHandler
+ [__link61]: https://docs.rs/fetch/0.24.0/fetch/?search=fake::FakeHandler
  [__link62]: https://docs.rs/bytesbuf/latest/bytesbuf/struct.BytesView.html
  [__link63]: https://docs.rs/bytes
  [__link64]: https://docs.rs/bytesbuf/latest/bytesbuf/struct.BytesView.html
@@ -951,31 +951,31 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link66]: https://docs.rs/bytesbuf/latest/bytesbuf/struct.BytesBuf.html
  [__link67]: https://docs.rs/bytes/latest/bytes/trait.BufMut.html
  [__link68]: https://docs.rs/bytesbuf/latest/bytesbuf/struct.BytesView.html
- [__link69]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpClient
- [__link7]: https://docs.rs/fetch/0.23.2/fetch/custom/index.html
- [__link70]: https://docs.rs/templated_uri/0.8.1/templated_uri/?search=Uri
+ [__link69]: https://docs.rs/fetch/0.24.0/fetch/?search=HttpClient
+ [__link7]: https://docs.rs/fetch/0.24.0/fetch/custom/index.html
+ [__link70]: https://docs.rs/templated_uri/0.8.2/templated_uri/?search=Uri
  [__link71]: https://docs.rs/bytesbuf/latest/bytesbuf/struct.BytesView.html
  [__link72]: https://docs.rs/bytesbuf/latest/bytesbuf/struct.BytesView.html
- [__link73]: https://docs.rs/fetch/0.23.2/fetch/http/index.html
+ [__link73]: https://docs.rs/fetch/0.24.0/fetch/http/index.html
  [__link74]: https://docs.rs/http_extensions/latest/http_extensions/
  [__link75]: https://docs.rs/seatbelt/latest/seatbelt/
  [__link76]: https://docs.rs/layered/latest/layered/trait.Service.html
- [__link77]: https://docs.rs/fetch/0.23.2/fetch/?search=pipeline::StandardRequestPipeline
+ [__link77]: https://docs.rs/fetch/0.24.0/fetch/?search=pipeline::StandardRequestPipeline
  [__link78]: https://docs.rs/rustls
  [__link79]: https://docs.rs/aws-lc-rs
- [__link8]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpClient::get
+ [__link8]: https://docs.rs/fetch/0.24.0/fetch/?search=HttpClient::get
  [__link80]: https://docs.rs/rustls-platform-verifier
- [__link81]: https://docs.rs/fetch/0.23.2/fetch/?search=options::DecompressionOptions
- [__link82]: https://docs.rs/fetch/0.23.2/fetch/?search=options::DecompressionFormat::ALL
- [__link83]: https://docs.rs/fetch/0.23.2/fetch/?search=options::DecompressionOptions
- [__link84]: https://docs.rs/fetch/0.23.2/fetch/?search=options::DecompressionOptions::max_output_len
- [__link85]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpClientBuilder::response_body_options
+ [__link81]: https://docs.rs/fetch/0.24.0/fetch/?search=options::DecompressionOptions
+ [__link82]: https://docs.rs/fetch/0.24.0/fetch/?search=options::DecompressionFormat::ALL
+ [__link83]: https://docs.rs/fetch/0.24.0/fetch/?search=options::DecompressionOptions
+ [__link84]: https://docs.rs/fetch/0.24.0/fetch/?search=options::DecompressionOptions::max_output_len
+ [__link85]: https://docs.rs/fetch/0.24.0/fetch/?search=HttpClientBuilder::response_body_options
  [__link86]: https://docs.rs/http_compression
- [__link87]: https://docs.rs/fetch/0.23.2/fetch/?search=options::DecompressionOptions::formats
- [__link88]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpClientBuilder::decompression
- [__link89]: https://docs.rs/fetch/0.23.2/fetch/?search=options::DecompressionFormat
- [__link9]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpClient::post
- [__link90]: https://docs.rs/fetch/0.23.2/fetch/?search=options::DecompressionFormat
- [__link91]: https://docs.rs/fetch/0.23.2/fetch/?search=options::DecompressionFormat
- [__link92]: https://docs.rs/fetch/0.23.2/fetch/?search=options::DecompressionFormat
- [__link93]: https://docs.rs/fetch/0.23.2/fetch/?search=options::DecompressionFormat::ALL
+ [__link87]: https://docs.rs/fetch/0.24.0/fetch/?search=options::DecompressionOptions::formats
+ [__link88]: https://docs.rs/fetch/0.24.0/fetch/?search=HttpClientBuilder::decompression
+ [__link89]: https://docs.rs/fetch/0.24.0/fetch/?search=options::DecompressionFormat
+ [__link9]: https://docs.rs/fetch/0.24.0/fetch/?search=HttpClient::post
+ [__link90]: https://docs.rs/fetch/0.24.0/fetch/?search=options::DecompressionFormat
+ [__link91]: https://docs.rs/fetch/0.24.0/fetch/?search=options::DecompressionFormat
+ [__link92]: https://docs.rs/fetch/0.24.0/fetch/?search=options::DecompressionFormat
+ [__link93]: https://docs.rs/fetch/0.24.0/fetch/?search=options::DecompressionFormat::ALL

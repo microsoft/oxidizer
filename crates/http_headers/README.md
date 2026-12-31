@@ -449,43 +449,43 @@ This crate is an alternative to the popular [`headers`][__link38] crate.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/http_headers">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbDwwg9uG9K_obuOiHLZA05rcbdGKai6bueEgbmppyd8KCItxhZIGCbGh0dHBfaGVhZGVyc2UwLjEuNQ
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbDwwg9uG9K_obuOiHLZA05rcbdGKai6bueEgbmppyd8KCItxhZIGCbGh0dHBfaGVhZGVyc2UwLjIuMA
  [__link0]: https://docs.rs/http/latest/http/header/struct.HeaderMap.html
  [__link1]: https://docs.rs/http/latest/http/request/struct.Request.html
- [__link10]: https://docs.rs/http_headers/0.1.5/http_headers/?search=Field::owned
- [__link11]: https://docs.rs/http_headers/0.1.5/http_headers/?search=sink::FieldSink
+ [__link10]: https://docs.rs/http_headers/0.2.0/http_headers/?search=Field::owned
+ [__link11]: https://docs.rs/http_headers/0.2.0/http_headers/?search=sink::FieldSink
  [__link12]: https://docs.rs/http/latest/http/header/struct.HeaderMap.html
  [__link13]: https://docs.rs/http/latest/http/request/struct.Request.html
  [__link14]: https://docs.rs/http/latest/http/response/struct.Response.html
- [__link15]: https://docs.rs/http_headers/0.1.5/http_headers/?search=sink::FieldSink
- [__link16]: https://docs.rs/http_headers/0.1.5/http_headers/?search=Field::insert
- [__link17]: https://docs.rs/http_headers/0.1.5/http_headers/?search=Field::remove
- [__link18]: https://docs.rs/http_headers/0.1.5/http_headers/?search=FieldName
- [__link19]: https://docs.rs/http_headers/0.1.5/http_headers/?search=FieldValue
+ [__link15]: https://docs.rs/http_headers/0.2.0/http_headers/?search=sink::FieldSink
+ [__link16]: https://docs.rs/http_headers/0.2.0/http_headers/?search=Field::insert
+ [__link17]: https://docs.rs/http_headers/0.2.0/http_headers/?search=Field::remove
+ [__link18]: https://docs.rs/http_headers/0.2.0/http_headers/?search=FieldName
+ [__link19]: https://docs.rs/http_headers/0.2.0/http_headers/?search=FieldValue
  [__link2]: https://docs.rs/http/latest/http/response/struct.Response.html
- [__link20]: https://docs.rs/http_headers/0.1.5/http_headers/?search=sink::EncodedValues
- [__link21]: https://docs.rs/http_headers/0.1.5/http_headers/?search=DecodeError
- [__link22]: https://docs.rs/http_headers/0.1.5/http_headers/?search=DecodeErrorKind::SourceLimitExceeded
- [__link23]: https://docs.rs/http_headers/0.1.5/http_headers/?search=FieldValue
- [__link24]: https://docs.rs/http_headers/0.1.5/http_headers/?search=sink::EncodedValues
- [__link25]: https://docs.rs/http_headers/0.1.5/http_headers/?search=Field::view
- [__link26]: https://docs.rs/http_headers/0.1.5/http_headers/?search=Field::owned
- [__link27]: https://docs.rs/http_headers/0.1.5/http_headers/?search=DecodeMode::Relaxed
- [__link28]: https://docs.rs/http_headers/0.1.5/http_headers/?search=Field::view_with
- [__link29]: https://docs.rs/http_headers/0.1.5/http_headers/?search=Field::owned_with
+ [__link20]: https://docs.rs/http_headers/0.2.0/http_headers/?search=sink::EncodedValues
+ [__link21]: https://docs.rs/http_headers/0.2.0/http_headers/?search=DecodeError
+ [__link22]: https://docs.rs/http_headers/0.2.0/http_headers/?search=DecodeErrorKind::SourceLimitExceeded
+ [__link23]: https://docs.rs/http_headers/0.2.0/http_headers/?search=FieldValue
+ [__link24]: https://docs.rs/http_headers/0.2.0/http_headers/?search=sink::EncodedValues
+ [__link25]: https://docs.rs/http_headers/0.2.0/http_headers/?search=Field::view
+ [__link26]: https://docs.rs/http_headers/0.2.0/http_headers/?search=Field::owned
+ [__link27]: https://docs.rs/http_headers/0.2.0/http_headers/?search=DecodeMode::Relaxed
+ [__link28]: https://docs.rs/http_headers/0.2.0/http_headers/?search=Field::view_with
+ [__link29]: https://docs.rs/http_headers/0.2.0/http_headers/?search=Field::owned_with
  [__link3]: https://crates.io/crates/http
- [__link30]: https://docs.rs/http_headers/0.1.5/http_headers/?search=SingleValueField
- [__link31]: https://docs.rs/http_headers/0.1.5/http_headers/?search=Field
+ [__link30]: https://docs.rs/http_headers/0.2.0/http_headers/?search=SingleValueField
+ [__link31]: https://docs.rs/http_headers/0.2.0/http_headers/?search=Field
  [__link32]: https://github.com/microsoft/oxidizer/blob/main/crates/http_headers/docs/PERF.md
- [__link33]: https://docs.rs/http_headers/0.1.5/http_headers/?search=FieldName
- [__link34]: https://docs.rs/http_headers/0.1.5/http_headers/?search=FieldValue
- [__link35]: https://docs.rs/http_headers/0.1.5/http_headers/?search=sink::EncodedValues
- [__link36]: https://docs.rs/http_headers/0.1.5/http_headers/?search=FieldValue
+ [__link33]: https://docs.rs/http_headers/0.2.0/http_headers/?search=FieldName
+ [__link34]: https://docs.rs/http_headers/0.2.0/http_headers/?search=FieldValue
+ [__link35]: https://docs.rs/http_headers/0.2.0/http_headers/?search=sink::EncodedValues
+ [__link36]: https://docs.rs/http_headers/0.2.0/http_headers/?search=FieldValue
  [__link37]: https://docs.rs/bytes/latest/bytes/struct.Bytes.html
  [__link38]: https://crates.io/crates/headers
- [__link4]: https://docs.rs/http_headers/0.1.5/http_headers/?search=source::FieldSource
+ [__link4]: https://docs.rs/http_headers/0.2.0/http_headers/?search=source::FieldSource
  [__link5]: https://docs.rs/http/latest/http/header/struct.HeaderMap.html
  [__link6]: https://docs.rs/http/latest/http/request/struct.Request.html
  [__link7]: https://docs.rs/http/latest/http/response/struct.Response.html
- [__link8]: https://docs.rs/http_headers/0.1.5/http_headers/?search=FieldName
- [__link9]: https://docs.rs/http_headers/0.1.5/http_headers/?search=Field::view
+ [__link8]: https://docs.rs/http_headers/0.2.0/http_headers/?search=FieldName
+ [__link9]: https://docs.rs/http_headers/0.2.0/http_headers/?search=Field::view

@@ -4,7 +4,7 @@
 [package]
 name = "rest_over_grpc_tests"
 description = "End-to-end/correctness tests and benchmarks for the rest_over_grpc::build generated router, service traits, and transcoder"
-version = "0.0.0"
+version = "0.4.0"
 publish = false
 
 edition.workspace = true
