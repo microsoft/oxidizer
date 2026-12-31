@@ -2103,6 +2103,7 @@ dependencies = [
  "fetch_tls",
  "future_assert",
  "futures",
+ "h2",
  "http",
  "http-body-util",
  "http_extensions",
