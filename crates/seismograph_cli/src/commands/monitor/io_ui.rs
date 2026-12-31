@@ -400,23 +400,20 @@ fn draw_operations(
         |left, right| compare_operations(left, right, view),
         view.operation_selected,
     );
-    let detail = operations
-        .selected(view.operation_selected)
-        .map(|row| {
-            let suffix = format!(
-                " · buffer {} · {} across {} span(s) · resource {}",
-                row.buffer.map_or_else(|| "-".into(), |id| format!("#{id}")),
-                format_bytes(row.buffer_len),
-                format_count(u64::from(row.buffer_spans)),
-                row.resource_kind_label
-            );
-            let location = format_location(row.call_site.location());
-            let available = usize::from(area.width.saturating_sub(4));
-            let fixed_width = Line::from("Location: ").width() + Line::from(suffix.as_str()).width();
-            let max_width = available.saturating_sub(fixed_width).max(1);
-            format!("Location: {}{suffix}", format_location_tail(&location, max_width))
-        })
-        .unwrap_or_default();
+    let detail = operations.selected(view.operation_selected).map_or_default(|row| {
+        let suffix = format!(
+            " · buffer {} · {} across {} span(s) · resource {}",
+            row.buffer.map_or_else(|| "-".into(), |id| format!("#{id}")),
+            format_bytes(row.buffer_len),
+            format_count(u64::from(row.buffer_spans)),
+            row.resource_kind_label
+        );
+        let location = format_location(row.call_site.location());
+        let available = usize::from(area.width.saturating_sub(4));
+        let fixed_width = Line::from("Location: ").width() + Line::from(suffix.as_str()).width();
+        let max_width = available.saturating_sub(fixed_width).max(1);
+        format!("Location: {}{suffix}", format_location_tail(&location, max_width))
+    });
     grid::draw(
         frame,
         mouse,

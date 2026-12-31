@@ -210,10 +210,9 @@
 //! When a fallback tier operates on serialized bytes (e.g., Redis), use `.serialize()`
 //! to add a postcard serialization boundary. Keys and values are automatically serialized
 //! to [`BytesView`](bytesbuf::BytesView) before reaching the fallback tier, and
-//! deserialized on the way back. Pass the memory provider that serialized bytes must use.
+//! deserialized on the way back.
 //!
 //! ```
-//! use bytesbuf::mem::GlobalPool;
 //! use cachet::Cache;
 //! use tick::Clock;
 //!
@@ -223,12 +222,11 @@
 //! # #[tokio::main(flavor = "current_thread")]
 //! # async fn main() -> Result<(), cachet::Error> {
 //! let clock = Clock::new_tokio();
-//! let memory = GlobalPool::new();
 //! let remote = Cache::builder::<bytesbuf::BytesView, bytesbuf::BytesView>(clock.clone()).memory();
 //!
 //! let cache = Cache::builder::<String, String>(clock)
 //!     .memory()
-//!     .serialize(memory)
+//!     .serialize()
 //!     .fallback(remote)
 //!     .build();
 //!
@@ -343,6 +341,3 @@ pub use transform::{Codec, DecodeOutcome, Encoder, TransformCodec, TransformEnco
 // thread-local subscribers compose safely. See `docs/tracing-tests.md`.
 #[cfg(test)]
 ::testing::init_tracing!();
-
-#[cfg(test)]
-pub(crate) mod testing;

@@ -4,9 +4,8 @@
 //! WinHTTP transport for the [`fetch`] HTTP client.
 //!
 //! This Windows-only crate adds a WinHTTP constructor to [`HttpClient`].
-//! [`WinHttpDeps`] supplies the clock, memory provider, and telemetry sink.
-//! The memory provider uses `bytesbuf::mem::OpaqueMemory`, so callers can select
-//! an allocator.
+//! [`WinHttpDeps`] supplies the clock, optional allocator, and telemetry sink.
+//! The allocator uses `bytesbuf::alloc::BufferAllocator` (defaulting to the global allocator).
 //!
 //! [`WinHttpTlsConfig`] provides WinHTTP-specific TLS configuration.
 //! Independently built clients do not share connections.

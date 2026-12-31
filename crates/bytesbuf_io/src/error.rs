@@ -11,6 +11,3 @@
 /// [`Write`]: crate::Write
 #[ohno::error]
 pub struct Error {}
-
-/// A `Result` that may contain an [`Error`] from this crate.
-pub type Result<T> = std::result::Result<T, Error>;

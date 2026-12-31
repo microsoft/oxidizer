@@ -10,7 +10,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use bytesbuf::BytesView;
+use bytesbuf::{BytesBuf, BytesView};
 use future_assert::FutureTestExt;
 use http::header::{CONTENT_ENCODING, CONTENT_TYPE};
 use http::{HeaderValue, Method, StatusCode, Version};
@@ -215,7 +215,7 @@ fn server_responses_without_content_log_empty_text() {
 #[test]
 fn logged_text_is_cut_at_limit_and_lossy() {
     fn bytes(slice: &[u8]) -> Step {
-        Step::Data(BytesView::copied_from_slice(slice, &HttpBodyBuilder::new_fake()))
+        Step::Data(BytesBuf::from_slice(slice).into_view())
     }
     let logged = |limit: usize, steps: fn() -> Vec<Step>| {
         logged_bodies(&["text/plain"], Some(limit), || {

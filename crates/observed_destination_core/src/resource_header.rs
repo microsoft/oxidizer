@@ -149,9 +149,8 @@ mod tests {
 
         // Each failed attempt must leave the header available for retry.
         for capacity in 0..buffer.len() {
-            let err = header
-                .print_once(&mut &mut buffer[..capacity] as &mut (dyn Write + Send))
-                .unwrap_err();
+            let mut slice = &mut buffer[..capacity];
+            let err = header.print_once(&mut slice as &mut (dyn Write + Send)).unwrap_err();
 
             assert!(matches!(err, OTelSdkError::InternalFailure(_)));
         }

@@ -16,12 +16,10 @@
 Compresses and decompresses HTTP message bodies.
 
 ```rust
-use bytesbuf::mem::GlobalPool;
 use compressors::Resources;
 use compressors::format::Format;
 use http_compression::Compression;
-let layer = Compression::client(Resources::new(GlobalPool::new()))
-    .decompress_responses(&[Format::Gzip]);
+let layer = Compression::client(Resources::new()).decompress_responses(&[Format::Gzip]);
 ```
 
 [`Compression`][__link0] transforms HTTP bodies. It compresses small buffered bodies
@@ -68,11 +66,10 @@ with `Content-Range` bypass this negotiation.
 ```rust
 use std::num::NonZeroU64;
 
-use bytesbuf::mem::GlobalPool;
 use compressors::format::Format;
 use compressors::{DecompressorLimits, Resources};
 use http_compression::Compression;
-let resources = Resources::new(GlobalPool::new());
+let resources = Resources::new();
 let client = Compression::client(resources.clone())
     .decompress_responses(&[Format::Gzip])
     .limits(
@@ -134,7 +131,7 @@ unchanged.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/http_compression">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQba4Ay20GeoPMbeDhVWWCtjjYb0vgSPiTQWh8bG_Mov4IwLllhZIKCa2NvbXByZXNzb3JzZTAuNy4ygnBodHRwX2NvbXByZXNzaW9uZTAuNy4y
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbwnyKPofbBq4buFOoeIS9NNQbTWm4v8D7Ak4byRLaB7lWeM1hZIKCa2NvbXByZXNzb3JzZTAuNy4ygnBodHRwX2NvbXByZXNzaW9uZTAuNy4y
  [__link0]: https://docs.rs/http_compression/0.7.2/http_compression/?search=Compression
  [__link1]: https://docs.rs/http_compression/0.7.2/http_compression/?search=Client
  [__link10]: https://docs.rs/http_compression/0.7.2/http_compression/?search=CompressionLayer::compressible_types

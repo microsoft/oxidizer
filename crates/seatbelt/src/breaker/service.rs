@@ -290,7 +290,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use futures::executor::block_on;
-    use layered::{Execute, Layer, Service as _};
+    use layered::{Execute, Layer};
     use observed::metadata::EventDescription;
     use observed::processing::{EventProcessor, EventView};
     use observed::{FlushError, Severity, Sink, Value};

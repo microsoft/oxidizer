@@ -348,10 +348,7 @@ async fn send_response_frames(
         // The connection task is aborted on fixture shutdown.
         std::future::pending::<()>().await;
     }
-    if stream.finish().await.is_err() {
-        return false;
-    }
-    true
+    stream.finish().await.is_ok()
 }
 
 fn prepare_response(

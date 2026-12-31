@@ -1,49 +1,49 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Memory-provider propagation through the public fake-client API.
+//! Allocator propagation through the public fake-client API.
 
-use std::sync::{Arc, LazyLock, Mutex};
+use std::alloc::{AllocError, Allocator, Global, Layout};
+use std::ptr::NonNull;
+use std::sync::{Arc, Mutex};
 
-use bytesbuf::BytesBuf;
-use bytesbuf::mem::{GlobalPool, Memory};
+use bytesbuf::alloc::BufferAllocator;
 use fetch::HttpClient;
 use fetch::fake::FakeDeps;
 use futures::executor::block_on;
 use observed::Sink;
-use thread_aware::{Thread, ThreadAware};
 use tick::Clock;
 
-static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
-
 #[derive(Clone, Debug)]
-struct ObservedMemory {
-    reservations: Arc<Mutex<Vec<usize>>>,
+struct ObservedAllocator {
+    allocations: Arc<Mutex<Vec<usize>>>,
 }
 
-impl ThreadAware for ObservedMemory {
-    fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
-}
+// SAFETY: Delegates directly to `Global`.
+unsafe impl Allocator for ObservedAllocator {
+    #[expect(clippy::unwrap_used, reason = "test allocator must fail if its observation lock is poisoned")]
+    fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        self.allocations.lock().unwrap().push(layout.size());
+        Global.allocate(layout)
+    }
 
-impl Memory for ObservedMemory {
-    #[expect(clippy::unwrap_used, reason = "test provider must fail if its observation lock is poisoned")]
-    fn reserve(&self, min_bytes: usize) -> BytesBuf {
-        self.reservations.lock().unwrap().push(min_bytes);
-        MEMORY.reserve(min_bytes)
+    unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+        // SAFETY: Forwarding to `Global`.
+        unsafe { Global.deallocate(ptr, layout) };
     }
 }
 
-/// Makes sure fake clients forward body and direct reservations to their provider.
+/// Makes sure fake clients forward body allocations to their configured allocator.
 #[test]
-fn fake_memory_reaches_request_bodies_and_client_memory() {
-    let reservations = Arc::new(Mutex::new(Vec::new()));
+fn fake_allocator_reaches_request_bodies() {
+    let allocations = Arc::new(Mutex::new(Vec::new()));
     let client = HttpClient::builder_fake(
         http::StatusCode::OK,
         FakeDeps::new(
             &Clock::new_frozen(),
-            ObservedMemory {
-                reservations: Arc::clone(&reservations),
-            },
+            BufferAllocator::new(ObservedAllocator {
+                allocations: Arc::clone(&allocations),
+            }),
             Sink::noop(),
         ),
     )
@@ -51,8 +51,7 @@ fn fake_memory_reaches_request_bodies_and_client_memory() {
     .build();
 
     _ = block_on(client.post("https://example.test/").text("request payload").fetch()).unwrap();
-    assert!(client.reserve(19).capacity() >= 19);
-    assert_eq!(*reservations.lock().unwrap(), [15, 19]);
+    assert!(!allocations.lock().unwrap().is_empty());
 }
 
 testing::init_tracing!();

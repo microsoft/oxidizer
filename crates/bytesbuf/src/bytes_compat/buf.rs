@@ -3,12 +3,12 @@
 
 use bytes::BufMut;
 use bytes::buf::UninitSlice;
+use std_alloc::alloc::Allocator;
 
 use crate::BytesBuf;
 
-// SAFETY: The trait documentation does not define any safety requirements we need to fulfill.
-// It is unclear why the trait is marked unsafe in the first place.
-unsafe impl BufMut for BytesBuf {
+// SAFETY: `remaining_mut`, `advance_mut`, and `chunk_mut` uphold `BufMut` semantics.
+unsafe impl<A: Allocator + Clone + Send + 'static> BufMut for BytesBuf<A> {
     #[inline]
     fn remaining_mut(&self) -> usize {
         self.remaining_capacity()

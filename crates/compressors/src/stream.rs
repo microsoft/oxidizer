@@ -132,17 +132,15 @@ pin_project! {
     /// ```
     /// # #[cfg(feature = "gzip")]
     /// # {
-    /// use bytesbuf::BytesView;
-    /// use bytesbuf::mem::GlobalPool;
+    /// use bytesbuf::{BytesBuf, BytesView};
     /// use compressors::{CompressionStream, Resources, gzip};
     /// use futures::{StreamExt, stream};
     ///
     /// # futures::executor::block_on(async {
-    /// let memory = GlobalPool::new();
-    /// let resources = Resources::new(memory.clone());
+    /// let resources = Resources::new();
     /// let source = stream::iter(vec![
-    ///     Ok::<_, std::io::Error>(BytesView::copied_from_slice(b"first ", &memory)),
-    ///     Ok(BytesView::copied_from_slice(b"second", &memory)),
+    ///     Ok::<_, std::io::Error>(BytesBuf::from_slice(b"first ").into_view()),
+    ///     Ok(BytesBuf::from_slice(b"second").into_view()),
     /// ]);
     ///
     /// let chunks: Vec<_> =
@@ -228,14 +226,13 @@ where
     /// # {
     /// use std::num::NonZeroU64;
     ///
-    /// use bytesbuf::BytesView;
-    /// use bytesbuf::mem::GlobalPool;
+    /// use bytesbuf::{BytesBuf, BytesView};
     /// use compressors::{CompressionStream, DecompressorLimits, Resources, gzip};
     /// use futures::{StreamExt, stream};
     ///
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// # futures::executor::block_on(async {
-    /// let resources = Resources::new(GlobalPool::new());
+    /// let resources = Resources::new();
     /// let compressed = gzip::compress(b"payload", &resources)?;
     ///
     /// // Deliver the gzip stream one byte at a time, the worst case for a decompressor.

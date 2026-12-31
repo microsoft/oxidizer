@@ -4,7 +4,7 @@
 //! Adds `EchoHandler` as a custom transport through [`fetch::custom::create_builder`]. The response
 //! contains the request body without changes.
 
-use bytesbuf::mem::{GlobalPool, OpaqueMemory};
+use bytesbuf::alloc::BufferAllocator;
 use fetch::custom::{CustomDeps, Isolation, TelemetryLabels, create_builder};
 use fetch::{HttpRequest, HttpResponse, HttpResponseBuilder};
 use http::StatusCode;
@@ -17,7 +17,7 @@ use tick::Clock;
 async fn main() -> Result<(), ohno::AppError> {
     let deps = CustomDeps {
         clock: Clock::new_tokio(),
-        memory: OpaqueMemory::new(GlobalPool::new()),
+        allocator: BufferAllocator::global(),
         // An application passes its own sink. `Sink::noop()` drops every event.
         sink: Sink::noop(),
         extras: (),

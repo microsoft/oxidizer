@@ -44,13 +44,12 @@ pub(crate) const DEFAULT_CHUNK_SIZE: usize = 64 * 1024;
 /// ```
 /// # #[cfg(feature = "gzip")]
 /// # {
-/// use bytesbuf::mem::GlobalPool;
 /// use compressors::format::Format;
 /// use compressors::{CompressorBuilder, Level, Resources};
 ///
 /// // Apply shared settings to a format selected at run time.
 /// let settings = CompressorBuilder::new().level(Level::HIGH);
-/// let resources = Resources::new(GlobalPool::new());
+/// let resources = Resources::new();
 /// let compressor = settings.build_format(Format::Gzip, &resources)?;
 /// # let _ = compressor;
 /// # }
@@ -59,7 +58,7 @@ pub(crate) const DEFAULT_CHUNK_SIZE: usize = 64 * 1024;
 #[derive(Debug, Clone)]
 pub struct CompressorBuilder<T = ()> {
     pub(crate) level: Level,
-    pub(crate) chunk_size: NonZeroUsize,
+    pub(crate) chunk_size: Option<NonZeroUsize>,
     /// The selected format settings, or `()` before format selection.
     ///
     /// The shared builder passes this value to the engine. The format module defines its setters.
@@ -78,9 +77,21 @@ impl<T> CompressorBuilder<T> {
     pub(crate) fn with_format(format: T) -> Self {
         Self {
             level: Level::DEFAULT,
-            chunk_size: default_chunk_size(),
+            chunk_size: None,
             format,
         }
+    }
+
+    /// Resolves the effective output chunk size: explicit override, then allocator
+    /// `preferred_block_size`, then [`DEFAULT_CHUNK_SIZE`].
+    #[cfg_attr(
+        not(any(test, any_format)),
+        expect(dead_code, reason = "only a format module's build method resolves chunk size")
+    )]
+    pub(crate) fn resolved_chunk_size(&self, resources: &crate::Resources) -> NonZeroUsize {
+        self.chunk_size
+            .or_else(|| resources.allocator().preferred_block_size())
+            .unwrap_or_else(default_chunk_size)
     }
 
     /// Sets the compression level, mapped onto the format's native range.
@@ -97,7 +108,7 @@ impl<T> CompressorBuilder<T> {
     /// retained output memory.
     #[must_use]
     pub const fn output_chunk_size(mut self, bytes: NonZeroUsize) -> Self {
-        self.chunk_size = bytes;
+        self.chunk_size = Some(bytes);
         self
     }
 }
@@ -153,7 +164,7 @@ impl Default for CompressorBuilder<()> {
 #[derive(Debug, Clone)]
 pub struct DecompressorBuilder<T = ()> {
     pub(crate) limits: DecompressorLimits,
-    pub(crate) chunk_size: NonZeroUsize,
+    pub(crate) chunk_size: Option<NonZeroUsize>,
     pub(crate) multi_stream: Option<bool>,
     pub(crate) trailing_data: TrailingData,
     /// The selected format settings, or `()` before format selection.
@@ -172,11 +183,24 @@ impl<T> DecompressorBuilder<T> {
     pub(crate) fn with_format(format: T) -> Self {
         Self {
             limits: DecompressorLimits::new(),
-            chunk_size: default_chunk_size(),
+            chunk_size: None,
             multi_stream: None,
             trailing_data: TrailingData::Reject,
             format,
         }
+    }
+
+    /// Resolves the effective output chunk size: explicit override, then allocator
+    /// `preferred_block_size`, then [`DEFAULT_CHUNK_SIZE`].
+    #[cfg_attr(
+        not(any(test, any_format)),
+        expect(dead_code, reason = "only a format module's build method resolves chunk size")
+    )]
+    // #[gamma::skip(fn_value.one, fn_value.two, tag = "timeout", reason = "Replacing default chunk size with 1 or 2 bytes forces large-payload decompression tests to iterate millions of times and time out.")]
+    pub(crate) fn resolved_chunk_size(&self, resources: &crate::Resources) -> NonZeroUsize {
+        self.chunk_size
+            .or_else(|| resources.allocator().preferred_block_size())
+            .unwrap_or_else(default_chunk_size)
     }
 
     /// Overrides the bounds on how much data decompression can produce.
@@ -200,7 +224,7 @@ impl<T> DecompressorBuilder<T> {
     /// Sets how much output a single `pull` produces before returning.
     #[must_use]
     pub const fn output_chunk_size(mut self, bytes: NonZeroUsize) -> Self {
-        self.chunk_size = bytes;
+        self.chunk_size = Some(bytes);
         self
     }
 

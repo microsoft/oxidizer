@@ -145,10 +145,10 @@ impl HttpResponseBuilder<'_> {
     /// # #[cfg(feature = "test-util")] {
     /// # (|| {
     /// # use http_extensions::{HttpBodyBuilder, HttpError, HttpResponseBuilder};
-    /// # use bytesbuf::BytesView;
+    /// # use bytesbuf::{BytesBuf, BytesView};
     /// # let builder = HttpBodyBuilder::new_fake();
     /// // Create a BytesView over some bytes
-    /// let payload = BytesView::copied_from_slice(b"hello world", &builder);
+    /// let payload = BytesBuf::from_slice(b"hello world").into_view();
     ///
     /// let response_builder = HttpResponseBuilder::new(&builder)
     ///     .status(200)
@@ -356,7 +356,6 @@ impl HttpResponseBuilder<'_> {
     /// # use std::error::Error;
     /// # #[tokio::main]
     /// # async fn main() -> Result<(), Box<dyn Error>> {
-    /// use bytesbuf::mem::GlobalPool;
     /// use http::header::ETAG;
     /// use http_extensions::{HttpBodyBuilder, HttpResponseBuilder};
     /// use http_headers::headers::{
@@ -366,7 +365,7 @@ impl HttpResponseBuilder<'_> {
     /// use tick::Clock;
     ///
     /// let clock = Clock::new_tokio();
-    /// let body_builder = HttpBodyBuilder::new(GlobalPool::new(), &clock);
+    /// let body_builder = HttpBodyBuilder::new(&clock);
     ///
     /// let mut builder = HttpResponseBuilder::new(&body_builder).status(201);
     /// if let Some(headers) = builder.headers_mut() {
@@ -502,7 +501,7 @@ impl HttpResponseBuilder<'_> {
     /// # use std::task::{Context, Poll};
     /// # use http_body::Body;
     /// # use http_extensions::{HttpBodyBuilder, HttpError, HttpResponseBuilder};
-    /// # use bytesbuf::BytesView;
+    /// # use bytesbuf::{BytesBuf, BytesView};
     /// // Your custom body type
     /// #[derive(Default)]
     /// struct CustomBody;
@@ -552,11 +551,11 @@ impl HttpResponseBuilder<'_> {
     /// # #[cfg(feature = "test-util")] {
     /// # (|| {
     /// # use http_extensions::{HttpBodyBuilder, HttpError, HttpResponseBuilder};
-    /// # use bytesbuf::BytesView;
+    /// # use bytesbuf::{BytesBuf, BytesView};
     /// # let body_builder = HttpBodyBuilder::new_fake();
     /// let chunks = vec![
-    ///     Ok(BytesView::copied_from_slice(b"hello ", &body_builder)),
-    ///     Ok(BytesView::copied_from_slice(b"world", &body_builder)),
+    ///     Ok(BytesBuf::from_slice(b"hello ").into_view()),
+    ///     Ok(BytesBuf::from_slice(b"world").into_view()),
     /// ];
     /// let response = HttpResponseBuilder::new(&body_builder)
     ///     .status(200)
@@ -579,6 +578,7 @@ impl HttpResponseBuilder<'_> {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use bytesbuf::BytesBuf;
     use futures::executor::block_on;
     use http::StatusCode;
     use http::header::CONTENT_LENGTH;
@@ -745,11 +745,9 @@ mod tests {
 
     #[test]
     fn custom_body_sets_body_from_custom_body_impl() {
-        let builder = HttpBodyBuilder::new_fake();
-
         let response = HttpResponseBuilder::new_fake()
             .status(200)
-            .custom_body(SingleChunkBody::new(BytesView::copied_from_slice(b"custom payload", &builder)))
+            .custom_body(SingleChunkBody::new(BytesBuf::from_slice(b"custom payload").into_view()))
             .build()
             .unwrap();
 
@@ -758,11 +756,10 @@ mod tests {
 
     #[test]
     fn stream_sets_body_from_chunks() {
-        let builder = HttpBodyBuilder::new_fake();
         let chunks: Vec<crate::Result<BytesView>> = vec![
-            Ok(BytesView::copied_from_slice(b"hello ", &builder)),
-            Ok(BytesView::copied_from_slice(b"streaming ", &builder)),
-            Ok(BytesView::copied_from_slice(b"world", &builder)),
+            Ok(BytesBuf::from_slice(b"hello ").into_view()),
+            Ok(BytesBuf::from_slice(b"streaming ").into_view()),
+            Ok(BytesBuf::from_slice(b"world").into_view()),
         ];
 
         let response = HttpResponseBuilder::new_fake()
@@ -778,10 +775,8 @@ mod tests {
 
     #[test]
     fn bytes_body_ok() {
-        let builder = HttpBodyBuilder::new_fake();
-
         let response = HttpResponseBuilder::new_fake()
-            .bytes(BytesView::copied_from_slice(b"hello", &builder))
+            .bytes(BytesBuf::from_slice(b"hello").into_view())
             .build()
             .unwrap();
 
@@ -812,7 +807,7 @@ mod tests {
     #[test]
     fn bytes_with_different_data() {
         let data = b"binary data";
-        let payload = BytesView::copied_from_slice(data, &HttpBodyBuilder::new_fake());
+        let payload = BytesBuf::from_slice(data).into_view();
 
         let response = HttpResponseBuilder::new_fake().bytes(payload).build().unwrap();
 

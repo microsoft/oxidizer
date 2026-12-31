@@ -9,29 +9,26 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytesbuf::BytesView;
-use bytesbuf::mem::GlobalPool;
 use future_assert::FutureTestExt;
 use futures::stream;
 use http::header::{CONTENT_LENGTH, HeaderName, HeaderValue, TRANSFER_ENCODING};
 use http::{Method, StatusCode, Version};
 use http_body::{Body, Frame};
 use http_extensions::{HttpBody, HttpBodyBuilder, HttpError, HttpRequest};
-
-use crate::common::{
-    ABANDONED, COMPLETE, Capture, Captured, DURATION, ERROR, Echoing, Step, data, duration, poll_frame, scripted, server, sized_scripted,
-};
-
-static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
 use layered::{Layer, Service};
 use observed::{Severity, Value};
 use ohno::Labeled;
 use tick::ClockControl;
+
+use crate::common::{
+    ABANDONED, COMPLETE, Capture, Captured, DURATION, ERROR, Echoing, Step, data, duration, poll_frame, scripted, server, sized_scripted,
+};
 
 /// Sends `request` through a server layer to [`Echoing`] with `status`. Returns the response body
 /// and a capture of every event except the deltas of `http.server.active_requests`.
@@ -339,7 +336,7 @@ fn body_error_reports_error_event_with_status() {
 fn body_timeout_reports_error_instead_of_abandonment() {
     let timeout = Duration::from_millis(100);
     let clock = ClockControl::new();
-    let body = HttpBodyBuilder::new(MEMORY.clone(), &clock.to_clock())
+    let body = HttpBodyBuilder::new(&clock.to_clock())
         .with_options(http_extensions::HttpBodyOptions::new().timeout(timeout))
         .stream(stream::pending());
     let (mut body, capture) = respond(StatusCode::OK, get(body));

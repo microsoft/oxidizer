@@ -141,11 +141,10 @@ mod tests {
 
     #[cfg(any(test, feature = "bytesbuf"))]
     #[test]
-    fn arena_block_last_release_acquires_before_releasing_its_arc() {
-        use bytesbuf::mem::Memory;
+    fn arena_block_last_release_releases_its_arc() {
         let arena = crate::Arena::new();
         let mut buffer = arena.reserve(17);
-        buffer.put_slice(*b"retained");
+        buffer.put_slice(b"retained");
         let view = buffer.consume_all();
         drop(buffer);
         let other = view.clone();
@@ -153,6 +152,6 @@ mod tests {
         drop(other);
         assert!(trace.events().is_empty());
         drop(view);
-        assert_eq!(trace.events(), [Ordering::Acquire, Ordering::Acquire]);
+        assert_eq!(trace.events(), [Ordering::Acquire]);
     }
 }

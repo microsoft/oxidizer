@@ -31,7 +31,6 @@ mod multitude_arena {
 
     #[test]
     fn bytesbuf_reserve_above_chunk_boundary() {
-        use bytesbuf::mem::Memory;
         #[cfg(miri)]
         let arena = Arena::builder().max_normal_alloc(4096).build();
         #[cfg(not(miri))]
@@ -52,8 +51,6 @@ mod multitude_arena_collections {
     use multitude_testing as common;
     #[test]
     fn bytesbuf_reservation_and_shared_lifetime() {
-        use bytesbuf::mem::Memory;
-
         let tracker = common::SendTrackingAllocator::new();
         let arena = Arena::new_in(tracker.clone());
         let mut empty = arena.reserve(0);
@@ -61,7 +58,7 @@ mod multitude_arena_collections {
         assert_eq!(tracker.live_chunks(), 0);
         assert_eq!(tracker.live_bytes(), 0);
         let mut buffer = arena.reserve(7);
-        buffer.put_slice(*b"payload");
+        buffer.put_slice(b"payload");
         let value = buffer.consume_all();
         let clone = value.clone();
         drop(value);

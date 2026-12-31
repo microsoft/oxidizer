@@ -184,7 +184,7 @@ pub fn callers(events: &Events) -> Callers {
             && let Some(index) = log_indexes.get(&projected.thread_log_id)
         {
             let log = &mut result.threads[*index];
-            let bucket = (u64::BITS - allocation.size.leading_zeros()) as usize;
+            let bucket = allocation.size.bit_width() as usize;
             log.allocated_histogram[bucket] += 1;
         }
         projected_events.push((index, projected));
@@ -198,7 +198,7 @@ pub fn callers(events: &Events) -> Callers {
             && let Some(index) = log_indexes.get(&event.thread_log_id)
         {
             let size = event.resized_size.unwrap_or(event.size);
-            let bucket = (u64::BITS - size.leading_zeros()) as usize;
+            let bucket = size.bit_width() as usize;
             result.threads[*index].live_histogram[bucket] += 1;
         }
     }

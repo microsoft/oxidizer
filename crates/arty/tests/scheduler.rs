@@ -10,7 +10,6 @@ use std::cell::RefCell;
 use arty::task::{Context, Scheduler};
 
 #[arty::test]
-#[expect(clippy::float_cmp, reason = "the test uses a fixed value, so direct comparison is correct")]
 async fn stash_scheduler(cx: Context) {
     // The object stores a scheduler and can submit tasks without knowing the task or context type.
 

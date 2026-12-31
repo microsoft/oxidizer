@@ -12,25 +12,19 @@
 use std::ptr;
 
 use bytesbuf::BytesBuf;
-use bytesbuf::mem::GlobalPool;
 
 const LUCKY_NUMBER: usize = 8888;
 const FAVORITE_COLOR: &[u8] = b"octarine";
 
 fn main() {
-    // The global memory pool in real-world code would be provided by the application framework.
-    let memory = GlobalPool::new();
-
-    // We emit the favorite color. For maximal happiness, we repeat it LUCKY_NUMBER times.
     let capacity_required = LUCKY_NUMBER * FAVORITE_COLOR.len();
-
-    let mut buf = memory.reserve(capacity_required);
+    let mut buf = BytesBuf::with_capacity(capacity_required);
 
     for _ in 0..LUCKY_NUMBER {
         emit_favorite_color(&mut buf);
     }
 
-    let message = buf.consume_all();
+    let message = buf.into_view();
 
     println!(
         "Emitted favorite color {LUCKY_NUMBER} times, resulting in a message of {} bytes.",

@@ -205,7 +205,7 @@ impl Uri {
     /// rather than a plain `String`. Use [`Sensitive::declassify_ref`] (or the
     /// [`RedactedDisplay`] impl) when you need access to the underlying text.
     pub fn to_string(&self) -> Sensitive<String> {
-        let mut path = self.base_uri.as_ref().map(ToString::to_string).unwrap_or_default();
+        let mut path = self.base_uri.as_ref().map_or_default(ToString::to_string);
 
         match self.path_and_query.as_ref().map(PathAndQuery::to_string) {
             // If there is a base URI, trim the leading slash from the path and query to avoid double slashes.
@@ -506,7 +506,7 @@ mod tests {
 
         for path_str in paths {
             let http_pq = HttpPathAndQuery::from_static(path_str);
-            let pq = PathAndQuery::from(http_pq.clone());
+            let pq = PathAndQuery::from(http_pq);
 
             for base_opt in [Some(base.clone()), None] {
                 let uri = Uri::from_parts(base_opt.clone(), Some(pq.clone()));

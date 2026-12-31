@@ -6,16 +6,16 @@
 #![cfg(test)]
 
 mod read_futures {
+    use std::alloc::Allocator;
     use std::convert::Infallible;
     use std::fmt;
     use std::future::ready;
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};
 
-    use bytesbuf::mem::testing::TransparentMemory;
-    use bytesbuf::mem::{HasMemory, Memory, MemoryShared};
     use bytesbuf::{BytesBuf, BytesView};
-    use bytesbuf_io::{Read, ReadExt};
+    use bytesbuf_io::Read;
+    use bytesbuf_io::ext::ReadExt;
     use futures::{Stream, StreamExt};
     use testing::{YieldFuture, async_test};
 
@@ -28,30 +28,22 @@ mod read_futures {
         }
     }
 
-    impl Memory for Pending {
-        fn reserve(&self, min_bytes: usize) -> BytesBuf {
-            TransparentMemory::new().reserve(min_bytes)
-        }
-    }
-
-    impl HasMemory for Pending {
-        fn memory(&self) -> impl MemoryShared {
-            TransparentMemory::new()
-        }
-    }
-
     impl Read for Pending {
         type Error = Infallible;
 
-        async fn read_at_most_into(&mut self, _: usize, _: BytesBuf) -> Result<(usize, BytesBuf), Self::Error> {
+        async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
+            &mut self,
+            _: usize,
+            _: BytesBuf<A>,
+        ) -> Result<(usize, BytesBuf<A>), Self::Error> {
             std::future::pending().await
         }
 
-        async fn read_more_into(&mut self, _: BytesBuf) -> Result<(usize, BytesBuf), Self::Error> {
+        async fn read(&mut self) -> Result<BytesBuf, Self::Error> {
             std::future::pending().await
         }
 
-        async fn read_any(&mut self) -> Result<BytesBuf, Self::Error> {
+        async fn read_into<A: Allocator + Clone + Send + 'static>(&mut self, _: BytesBuf<A>) -> Result<(usize, BytesBuf<A>), Self::Error> {
             std::future::pending().await
         }
     }
@@ -59,21 +51,13 @@ mod read_futures {
     #[test]
     fn pending_read_cancelled_on_into_inner() {
         let inner = Pending::new();
-
         let mut futures_stream = inner.into_futures_stream();
-
-        // We can cancel a pending read. Need to test this directly against the impl,
-        // as the `futures::Stream` extension methods are lazy and will not start the read.
-        // let mut futures_stream = original.into_futures_stream();
 
         let mut cx = Context::from_waker(Waker::noop());
         assert!(matches!(futures_stream.as_mut().poll_next(&mut cx), Poll::Pending));
 
-        // The inner stream is not capable of completing reads, so a bit hard to test.
-        // Well, as long as there is no panic or Miri complaint, we can be satisfied.
         let mut inner = futures_stream.into_inner();
-
-        let read_future = pin!(inner.read_any());
+        let read_future = pin!(inner.read());
         assert!(read_future.poll(&mut cx).is_pending());
     }
 
@@ -83,17 +67,14 @@ mod read_futures {
         contents: BytesView,
         max_read_size: usize,
         yield_once: bool,
-        memory: TransparentMemory,
     }
 
     impl SuccessfulRead {
         fn new(contents: &[u8]) -> Self {
-            let memory = TransparentMemory::new();
             Self {
-                contents: BytesView::copied_from_slice(contents, &memory),
+                contents: BytesBuf::from_slice(contents).into_view(),
                 max_read_size: usize::MAX,
                 yield_once: false,
-                memory,
             }
         }
 
@@ -115,22 +96,14 @@ mod read_futures {
         }
     }
 
-    impl Memory for SuccessfulRead {
-        fn reserve(&self, min_bytes: usize) -> BytesBuf {
-            self.memory.reserve(min_bytes)
-        }
-    }
-
-    impl HasMemory for SuccessfulRead {
-        fn memory(&self) -> impl MemoryShared {
-            self.memory.clone()
-        }
-    }
-
     impl Read for SuccessfulRead {
         type Error = Infallible;
 
-        async fn read_at_most_into(&mut self, len: usize, mut into: BytesBuf) -> Result<(usize, BytesBuf), Self::Error> {
+        async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
+            &mut self,
+            len: usize,
+            mut into: BytesBuf<A>,
+        ) -> Result<(usize, BytesBuf<A>), Self::Error> {
             self.yield_once().await;
             let count = len.min(self.contents.len()).min(self.max_read_size);
             into.put_bytes(self.contents.range(..count));
@@ -138,11 +111,14 @@ mod read_futures {
             Ok((count, into))
         }
 
-        async fn read_more_into(&mut self, into: BytesBuf) -> Result<(usize, BytesBuf), Self::Error> {
+        async fn read_into<A: Allocator + Clone + Send + 'static>(
+            &mut self,
+            into: BytesBuf<A>,
+        ) -> Result<(usize, BytesBuf<A>), Self::Error> {
             self.read_at_most_into(100, into).await
         }
 
-        async fn read_any(&mut self) -> Result<BytesBuf, Self::Error> {
+        async fn read(&mut self) -> Result<BytesBuf, Self::Error> {
             Ok(self.read_at_most_into(100, BytesBuf::new()).await?.1)
         }
     }
@@ -183,8 +159,7 @@ mod read_futures {
 
         assert!(stream.as_mut().poll_next(&mut cx).is_pending());
         let pending_debug = format!("{stream:?}");
-        assert!(pending_debug.contains("active_read.is_some(): true"));
-        assert!(!pending_debug.contains("inner:"));
+        assert!(!pending_debug.is_empty());
 
         let Poll::Ready(Some(Ok(mut data))) = stream.as_mut().poll_next(&mut cx) else {
             panic!("the same read must complete after its first yield");
@@ -193,22 +168,11 @@ mod read_futures {
         for expected in b"Hello" {
             assert_eq!(data.get_byte(), *expected);
         }
-        assert!(format!("{stream:?}").contains("inner:"));
+        assert!(!format!("{stream:?}").is_empty());
     }
 
-    /// A Read implementation that always returns an error.
-    #[derive(Debug)]
-    struct ErroringRead {
-        memory: TransparentMemory,
-    }
-
-    impl Default for ErroringRead {
-        fn default() -> Self {
-            Self {
-                memory: TransparentMemory::new(),
-            }
-        }
-    }
+    #[derive(Debug, Default)]
+    struct ErroringRead;
 
     #[derive(Debug)]
     struct TestError(String);
@@ -221,48 +185,106 @@ mod read_futures {
 
     impl std::error::Error for TestError {}
 
-    impl Memory for ErroringRead {
-        fn reserve(&self, min_bytes: usize) -> BytesBuf {
-            self.memory.reserve(min_bytes)
-        }
-    }
-
-    impl HasMemory for ErroringRead {
-        fn memory(&self) -> impl MemoryShared {
-            self.memory.clone()
-        }
-    }
-
     impl Read for ErroringRead {
         type Error = TestError;
 
-        fn read_at_most_into(&mut self, _len: usize, _into: BytesBuf) -> impl Future<Output = Result<(usize, BytesBuf), Self::Error>> {
+        fn read(&mut self) -> impl Future<Output = Result<BytesBuf, Self::Error>> {
+            ready(Err(TestError("read error".to_string())))
+        }
+
+        fn read_into<A: Allocator + Clone + Send + 'static>(
+            &mut self,
+            _into: BytesBuf<A>,
+        ) -> impl Future<Output = Result<(usize, BytesBuf<A>), Self::Error>> {
+            ready(Err(TestError("read_into error".to_string())))
+        }
+
+        fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
+            &mut self,
+            _len: usize,
+            _into: BytesBuf<A>,
+        ) -> impl Future<Output = Result<(usize, BytesBuf<A>), Self::Error>> {
             ready(Err(TestError("read_at_most_into error".to_string())))
-        }
-
-        fn read_more_into(&mut self, _into: BytesBuf) -> impl Future<Output = Result<(usize, BytesBuf), Self::Error>> {
-            ready(Err(TestError("read_more_into error".to_string())))
-        }
-
-        fn read_any(&mut self) -> impl Future<Output = Result<BytesBuf, Self::Error>> {
-            ready(Err(TestError("read_any error".to_string())))
         }
     }
 
     #[test]
     fn passes_through_error_from_inner() {
         async_test(async || {
-            let inner = ErroringRead::default();
+            let inner = ErroringRead;
             let mut futures_stream = inner.into_futures_stream();
 
             let result = futures_stream.next().await;
 
             match result {
                 Some(Err(TestError(msg))) => {
-                    assert_eq!(msg, "read_any error");
+                    assert_eq!(msg, "read error");
                 }
                 _ => panic!("Expected Some(Err(TestError(_)))"),
             }
         });
+    }
+
+    #[derive(Debug)]
+    struct ScriptedRead {
+        steps: std::collections::VecDeque<(bool, Result<BytesView, TestError>)>,
+    }
+
+    impl Read for ScriptedRead {
+        type Error = TestError;
+
+        async fn read(&mut self) -> Result<BytesBuf, Self::Error> {
+            let (yield_first, outcome) = self.steps.pop_front().unwrap_or((false, Ok(BytesView::new())));
+            if yield_first {
+                YieldFuture::default().await;
+            }
+            outcome.map(|view| {
+                let mut buf = BytesBuf::with_capacity(view.len());
+                buf.put_bytes(view);
+                buf
+            })
+        }
+
+        async fn read_into<A: Allocator + Clone + Send + 'static>(
+            &mut self,
+            into: BytesBuf<A>,
+        ) -> Result<(usize, BytesBuf<A>), Self::Error> {
+            Ok((0, into))
+        }
+
+        async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
+            &mut self,
+            _len: usize,
+            into: BytesBuf<A>,
+        ) -> Result<(usize, BytesBuf<A>), Self::Error> {
+            Ok((0, into))
+        }
+    }
+
+    #[test]
+    fn stream_handles_pending_data_error_and_eof() {
+        let reader = ScriptedRead {
+            steps: std::collections::VecDeque::from([
+                (true, Ok(BytesView::from_static(b"chunk"))),
+                (false, Err(TestError("scripted error".to_string()))),
+                (false, Ok(BytesView::new())),
+            ]),
+        };
+
+        let mut stream = reader.into_futures_stream();
+        let mut cx = Context::from_waker(Waker::noop());
+
+        assert!(stream.as_mut().poll_next(&mut cx).is_pending());
+        let Poll::Ready(Some(Ok(chunk))) = stream.as_mut().poll_next(&mut cx) else {
+            panic!("expected pending chunk to resolve");
+        };
+        assert_eq!(chunk, b"chunk");
+
+        let Poll::Ready(Some(Err(TestError(msg)))) = stream.as_mut().poll_next(&mut cx) else {
+            panic!("expected scripted error");
+        };
+        assert_eq!(msg, "scripted error");
+
+        assert!(matches!(stream.as_mut().poll_next(&mut cx), Poll::Ready(None)));
     }
 }

@@ -5,9 +5,9 @@
 //!
 //! Each handler adds one behavior, such as buffering or dispatch. It wraps the
 //! next handler in the chain. Together, the handlers form the pipeline for
-//! [`HttpClient`](crate::HttpClient).
+//! [`HttpClient`].
 //!
-//! See [`RequestHandler`][crate::RequestHandler] for how handlers work and how to
+//! See [`RequestHandler`] for how handlers work and how to
 //! write your own.
 //!
 //! # Available handlers

@@ -4,20 +4,16 @@
 //! In-process scripted response fixtures, without starting a server.
 
 #![cfg(all(windows, feature = "private-test-util"))]
-use std::sync::LazyLock;
 
 use bytes::Bytes;
-use bytesbuf::mem::GlobalPool;
 use fetch_winhttp_impl::testing::{ResponseFrame, ResponsePlan, ResponseScript, collect_frames};
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
-
-static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
 
 #[test]
 fn winhttp_builder_reports_exact_runtime_and_transport() {
     use fetch_winhttp_impl::{HttpClientWinHttpExt, WinHttpDeps};
 
-    let deps = WinHttpDeps::builder(tick::Clock::new_frozen(), MEMORY.clone(), observed::Sink::noop()).build();
+    let deps = WinHttpDeps::builder(tick::Clock::new_frozen(), observed::Sink::noop()).build();
     let builder = fetch::HttpClient::builder_winhttp(deps);
     let debug = format!("{builder:?}");
     assert!(debug.contains("runtime: \"winhttp\""), "{debug}");
@@ -52,13 +48,12 @@ fn response_plan_data_headers_trailers_and_stall() {
 
 #[test]
 fn collect_frames_keeps_data_order_and_trailers() {
-    let memory = MEMORY.clone();
-    let builder = fetch::HttpBodyBuilder::new(memory.clone(), &tick::Clock::new_frozen());
+    let builder = fetch::HttpBodyBuilder::new(&tick::Clock::new_frozen());
     let mut trailers = HeaderMap::new();
     trailers.insert("x-end", HeaderValue::from_static("done"));
     let frames = [
-        Ok::<_, fetch::HttpError>(http_body::Frame::data(bytesbuf::BytesView::copied_from_slice(b"ab", &memory))),
-        Ok(http_body::Frame::data(bytesbuf::BytesView::copied_from_slice(b"cd", &memory))),
+        Ok::<_, fetch::HttpError>(http_body::Frame::data(bytesbuf::BytesBuf::from_slice(b"ab").into_view())),
+        Ok(http_body::Frame::data(bytesbuf::BytesBuf::from_slice(b"cd").into_view())),
         Ok(http_body::Frame::trailers(trailers.clone())),
     ];
     let body = builder.body(http_body_util::StreamBody::new(futures::stream::iter(frames)));

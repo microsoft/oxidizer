@@ -244,7 +244,6 @@ impl EventCollection {
     }
 
     /// Iterates event occurrences in original source order.
-    #[must_use]
     pub fn iter(&self) -> impl ExactSizeIterator<Item = EventRef<'_>> {
         self.source_order
             .indices()
@@ -465,7 +464,6 @@ impl EventRange<'_> {
     }
 
     /// Iterates selected events in chronological order.
-    #[must_use]
     pub fn iter(&self) -> impl ExactSizeIterator<Item = EventRef<'_>> {
         self.indices.iter().map(|index| EventRef::new(index.as_usize(), self.storage))
     }

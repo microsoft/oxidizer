@@ -62,9 +62,8 @@ test`, `cargo bench`, and `cargo run --example`.
 
 A call-site fixture macro emits a small implementation directly into the test
 target that consumes it. `arty_testing::define_support!` uses this shape for
-Arty runtime helpers, and `bytesbuf_testing::define_test_memory!` uses it for a
-typed `bytesbuf::Memory` fixture. This avoids a reverse dependency because the
-fixture package does not compile the emitted implementation.
+Arty runtime helpers. This avoids a reverse dependency because the fixture
+package does not compile the emitted implementation.
 
 Every dependency referenced by the emitted code must be available in the
 consuming test target. Use this approach for small fixtures that do not need to

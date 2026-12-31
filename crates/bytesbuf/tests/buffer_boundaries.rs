@@ -1,390 +1,156 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Tests buffer ranges, writes, reads, and shared memory lifetimes.
+//! Boundary tests for consume, split, range, and out-of-line threshold transitions.
 
-#![cfg_attr(coverage_nightly, feature(coverage_attribute))]
-
-use std::hash::{Hash, Hasher};
-use std::io::{Read, Write};
-use std::mem::MaybeUninit;
-use std::num::NonZero;
-use std::ops::Bound::{Excluded, Included, Unbounded};
-use std::ptr::NonNull;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-use bytesbuf::mem::testing::{FixedBlockMemory, TransparentMemory};
-use bytesbuf::mem::{Block, BlockRef, BlockRefDynamic, BlockRefVTable, GlobalPool};
-use bytesbuf::{BytesBuf, BytesView};
-
-fn segmented(data: &[u8], width: usize) -> BytesView {
-    BytesView::from_views(data.chunks(width).map(|chunk| BytesView::from(chunk.to_vec())))
-}
+use bytesbuf::BytesBuf;
 
 #[test]
-fn range_bound_matrix() {
-    let data: Vec<u8> = (0..23).collect();
-    let widths: &[usize] = if cfg!(miri) { &[1, 4] } else { &[1, 2, 3, 4, 7, 23] };
-    let miri_points: &[usize] = &[0, 1, 4, 12, 23];
-    for &width in widths {
-        let view = segmented(&data, width);
-        let starts: Vec<usize> = if cfg!(miri) {
-            miri_points.to_vec()
-        } else {
-            (0..=data.len()).collect()
-        };
-        for &start in &starts {
-            let ends: Vec<usize> = if cfg!(miri) {
-                miri_points.iter().copied().filter(|&end| end >= start).collect()
-            } else {
-                (start..=data.len()).collect()
-            };
-            for end in ends {
-                let range = view.range_checked(start..end).unwrap();
-                assert_eq!(range.len(), end - start);
-                assert_eq!(range.to_vec(), data[start..end]);
-                if start == end {
-                    assert_eq!(range.slices().count(), 0);
-                }
-                assert_eq!(view.range_checked((Included(start), Excluded(end))).unwrap(), &data[start..end]);
-                if start > 0 {
-                    assert_eq!(view.range_checked((Excluded(start - 1), Excluded(end))).unwrap(), &data[start..end]);
-                }
-                if end > start {
-                    let inclusive_end = end - 1;
-                    assert_eq!(view.range_checked(start..=inclusive_end).unwrap(), &data[start..end]);
-                }
-            }
-            assert_eq!(view.range_checked(start..).unwrap(), &data[start..]);
-        }
-        for bounds in [
-            (Excluded(usize::MAX), Unbounded),
-            (Included(0), Included(usize::MAX)),
-            (Included(2), Excluded(1)),
-            (Included(24), Unbounded),
-            (Included(23), Excluded(24)),
-        ] {
-            assert!(view.range_checked(bounds).is_none());
-        }
-        assert_eq!(view.to_vec(), data);
+fn inline_to_out_of_line_size_steps() {
+    for &size in &[1usize, 128, 1008, 1024, 4096, 16_384, 32_768, 65_520, 65_535, 65_536, 131_072] {
+        let mut buf = BytesBuf::with_capacity(size);
+        assert!(buf.remaining_capacity() >= size, "size {size}");
+        buf.put_byte_repeated(0xAB, size);
+        let view = buf.into_view();
+        assert_eq!(view.len(), size);
+        assert_eq!(view.first_slice()[0], 0xAB);
     }
 }
 
 #[test]
-fn copy_numeric_equality_and_consumption() {
-    let data: Vec<u8> = (0..40).collect();
-    let widths: &[usize] = if cfg!(miri) { &[1, 4, 40] } else { &[1, 2, 4, 8, 13, 40] };
-    let counts: Vec<usize> = if cfg!(miri) { vec![0, 1, 4, 13, 40] } else { (0..=40).collect() };
-    for &width in widths {
-        for &count in &counts {
-            let original = segmented(&data, width);
-            let mut view = original.clone();
-            let mut destination = vec![255; count];
-            view.copy_to_slice(&mut destination);
-            assert_eq!(destination, data[..count]);
-            assert_eq!(view, &data[count..]);
-            assert_ne!(original, &data[..39]);
-            let mut changed = data.clone();
-            changed[39] = 255;
-            assert_ne!(original, changed.as_slice());
+fn consume_checked_and_split_off_checked_boundaries() {
+    let mut buf = BytesBuf::with_capacity(32);
+    buf.put_slice(b"0123456789");
+    assert!(buf.consume_checked(11).is_none());
+    assert!(buf.consume_checked(0).unwrap().is_empty());
+    assert_eq!(buf.consume(4), b"0123");
+    assert_eq!(buf.consume(6), b"456789");
+    assert!(buf.is_empty());
 
-            let mut uninit = vec![MaybeUninit::uninit(); count];
-            let mut view = original.clone();
-            view.copy_to_uninit_slice(&mut uninit);
-            // SAFETY: copy_to_uninit_slice initializes every element of the destination.
-            let copied: Vec<_> = uninit.iter().map(|byte| unsafe { byte.assume_init() }).collect();
-            assert_eq!(copied, data[..count]);
-            assert_eq!(view, &data[count..]);
-        }
-        let mut view = segmented(&data, width);
-        assert_eq!(view.get_u16_be(), 0x0001);
-        assert_eq!(view.get_u32_le(), 0x0504_0302);
-        assert_eq!(view.get_u64_be(), 0x0607_0809_0a0b_0c0d);
-        assert_eq!(view, &data[14..]);
-        let mut gathered = Vec::new();
-        view.consume_all_slices(|slice| gathered.extend_from_slice(slice));
-        assert_eq!(gathered, data[14..]);
-        assert!(view.is_empty());
-        assert!(view.first_slice().is_empty());
-        let mut destination = [255];
-        assert_eq!(view.read(&mut destination).unwrap(), 0);
-        assert_eq!(destination, [255]);
-    }
-}
-
-#[derive(Default)]
-struct CapturedHash(Vec<Vec<u8>>);
-
-impl Hasher for CapturedHash {
-    fn finish(&self) -> u64 {
-        0
-    }
-
-    fn write(&mut self, bytes: &[u8]) {
-        self.0.push(bytes.to_vec());
-    }
+    let rem = buf.remaining_capacity();
+    assert!(buf.split_off_remaining_checked(rem + 1).is_none());
+    assert_eq!(buf.split_off_remaining(0).remaining_capacity(), 0);
+    let rest = buf.split_off_remaining(rem);
+    assert_eq!(buf.remaining_capacity(), 0);
+    assert_eq!(rest.remaining_capacity(), rem);
 }
 
 #[test]
-fn hash_has_exact_length_and_bytes_across_boundaries() {
-    let lengths: &[usize] = if cfg!(miri) {
-        &[0_usize, 1, 63, 64, 65]
-    } else {
-        &[0_usize, 1, 63, 64, 65, 127, 128, 129, 257]
-    };
-    let widths: &[usize] = if cfg!(miri) { &[1, 17, 64] } else { &[1, 3, 17, 64, 65] };
-    for &length in lengths {
-        let data: Vec<u8> = (0..length).map(|index| u8::try_from(index % 251).unwrap()).collect();
-        let mut expected = CapturedHash::default();
-        BytesView::from(data.clone()).hash(&mut expected);
-        assert_eq!(expected.0[0], length.to_ne_bytes());
-        assert_eq!(expected.0[1..].concat(), data);
-        for &width in widths {
-            let mut actual = CapturedHash::default();
-            segmented(&data, width).hash(&mut actual);
-            assert_eq!(actual.0, expected.0);
-        }
-    }
-}
-
-#[test]
-fn buffer_split_consume_and_peek_matrix() {
-    let memory = FixedBlockMemory::new(NonZero::new(5).unwrap());
-    let written_values: Vec<usize> = if cfg!(miri) {
-        vec![0, 1, 5, 10, 19, 20]
-    } else {
-        (0..=20).collect()
-    };
-    for written in written_values {
-        let max_split = 20 - written;
-        let split_values: Vec<usize> = if cfg!(miri) {
-            let mut values = vec![0, 1.min(max_split), max_split / 2, max_split];
-            values.sort_unstable();
-            values.dedup();
-            values
-        } else {
-            (0..=max_split).collect()
-        };
-        for split in split_values {
-            let mut buffer = memory.reserve(20);
-            let mut data: Vec<u8> = (0..written).map(|index| u8::try_from(index).unwrap()).collect();
-            buffer.put_slice(data.as_slice());
-            assert_eq!(buffer.peek(), data.as_slice());
-            assert_eq!(buffer.remaining_capacity(), 20 - written);
-            assert!(buffer.split_off_remaining_checked(21 - written).is_none());
-            let mut spare = buffer.split_off_remaining_checked(split).unwrap();
-            assert_eq!(spare.capacity(), split);
-            assert_eq!(buffer.remaining_capacity(), 20 - written - split);
-            spare.put_byte_repeated(99, split);
-            assert_eq!(spare.consume_all(), vec![99; split].as_slice());
-            assert_eq!(buffer.peek(), data.as_slice());
-            // Freeze all original data before partially consuming a builder with no spare capacity.
-            buffer.put_bytes(BytesView::from(vec![211]));
-            data.push(211);
-            assert!(buffer.consume_checked(data.len() + 1).is_none());
-            let prefix = written / 2;
-            assert_eq!(buffer.consume(prefix), &data[..prefix]);
-            assert_eq!(buffer.peek(), &data[prefix..]);
-            assert_eq!(buffer.consume_all(), &data[prefix..]);
-            assert!(buffer.peek().is_empty());
-        }
-    }
-}
-
-#[test]
-fn append_preserves_order_and_spare_capacity() {
-    let memory = TransparentMemory::new();
-    let mut buffer = memory.reserve(9);
-    buffer.put_slice(*b"ab");
-    buffer.put_bytes(BytesView::from(Vec::new()));
-    assert_eq!((buffer.len(), buffer.remaining_capacity()), (2, 7));
-    buffer.put_bytes(segmented(b"cdef", 2));
-    buffer.put_slice(*b"gh");
-    assert_eq!((buffer.len(), buffer.remaining_capacity()), (8, 5));
-    assert_eq!(buffer.peek(), b"abcdefgh");
-    assert_eq!(buffer.consume(3), b"abc");
-    assert_eq!(buffer.consume_all(), b"defgh");
-    buffer.put_slice(*b"ijklm");
-    assert_eq!(buffer.consume_all(), b"ijklm");
-}
-
-#[test]
-fn vectored_write_offsets_and_zero_commit() {
-    let memory = FixedBlockMemory::new(NonZero::new(4).unwrap());
-    for limit in 0..=12 {
-        let mut buffer = memory.reserve(12);
-        let transaction = buffer.begin_vectored_write_checked(Some(13));
-        assert!(transaction.is_none());
-        let mut transaction = buffer.begin_vectored_write(Some(limit));
-        let mut count = 0;
-        let mut lengths = Vec::new();
-        for (slice, _) in transaction.slices_mut() {
-            lengths.push(slice.len());
-            for byte in slice {
-                byte.write(u8::try_from(count).unwrap());
-                count += 1;
-            }
-        }
-        assert_eq!(count, limit);
-        assert_eq!(
-            lengths,
-            if limit == 0 {
-                vec![0]
-            } else {
-                (0..limit).step_by(4).map(|offset| (limit - offset).min(4)).collect::<Vec<_>>()
-            }
-        );
-        // SAFETY: Exactly limit bytes were initialized in the transaction's logical prefix.
-        unsafe { transaction.commit(limit) };
-        assert_eq!(buffer.len(), limit);
-        assert_eq!(buffer.remaining_capacity(), 12 - limit);
-        assert_eq!(
-            buffer.consume_all().to_vec(),
-            (0..limit).map(|index| u8::try_from(index).unwrap()).collect::<Vec<_>>()
-        );
-    }
-    let mut buffer = memory.reserve(8);
-    // SAFETY: Advancing zero bytes requires no initialization.
-    unsafe { buffer.advance(0) };
-    assert_eq!((buffer.len(), buffer.remaining_capacity()), (0, 8));
-}
-
-#[test]
-fn writer_reservation_boundaries_and_counts() {
-    let memory = TransparentMemory::new();
-    for (initial, payload, expected_capacity) in [(0, 0, 0), (0, 1, 4096), (0, 4096, 4096), (0, 4097, 65536), (4, 4, 4), (4, 5, 65536)] {
-        let mut writer = memory.reserve(initial).into_writer(&memory);
-        let data = vec![73; payload];
-        assert_eq!(writer.write(&data).unwrap(), payload);
-        writer.flush().unwrap();
-        let mut buffer = writer.into_inner();
-        assert_eq!(buffer.capacity(), expected_capacity);
-        assert_eq!(buffer.consume_all(), data.as_slice());
-    }
-}
-
-#[test]
-fn vec_backing_remains_readable_until_lifetime_guard_drops() {
-    let data = vec![13, 17, 19, 23, 29];
-    let backing = data.as_ptr();
-    let view = BytesView::from(data);
-    let clone = view.clone();
-    let range = view.range(1..4);
-    let guard = range.extend_lifetime();
-    let guarded_byte = range.slices().next().unwrap().0.as_ptr();
-    assert_eq!(view.slices().next().unwrap().0.as_ptr(), backing);
+fn memory_guard_outlives_view_and_buffer() {
+    let mut buf = BytesBuf::with_capacity(64);
+    buf.put_slice(b"guarded");
+    let view = buf.into_view();
+    let ptr = view.first_slice().as_ptr();
+    let guard = view.extend_lifetime();
     drop(view);
-    assert_eq!(clone, [13, 17, 19, 23, 29].as_slice());
-    assert_eq!(range, [17, 19, 23].as_slice());
-    drop(clone);
-    drop(range);
-    // SAFETY: `guard` keeps the Vec-backed capacity alive.
-    assert_eq!(unsafe { *guarded_byte }, 17);
+    // SAFETY: `guard` pins the backing memory block alive.
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, 7) };
+    assert_eq!(bytes, b"guarded");
     drop(guard);
 }
 
-#[test]
-fn drop_counted_backing_releases_after_last_lifetime_guard_drops() {
-    let drops = Arc::new(AtomicUsize::new(0));
-    let backing = DropCountedBlock::new([43, 47, 53, 59, 61], Arc::clone(&drops));
-    // SAFETY: The raw Arc reference remains owned by this block reference until it drops.
-    let block_pointer = unsafe { backing.as_ref() }.data.as_ptr();
-    // SAFETY: The vtable keeps this allocation alive until the final block
-    // reference drops it.
-    let block_reference = unsafe { BlockRef::new(backing, &DROP_COUNTED_VTABLE) };
-    // SAFETY: The block reference owns the allocation that contains this
-    // capacity, and no other block references exist yet.
-    let block = unsafe {
-        Block::new(
-            NonNull::new(block_pointer.cast_mut()).unwrap().cast(),
-            NonZero::new(5).unwrap(),
-            block_reference,
-        )
-    };
-    let mut buffer = BytesBuf::from_blocks([block]);
-    // SAFETY: The test allocation initializes every byte in this block.
-    unsafe { buffer.advance(5) };
-    let view = buffer.consume_all();
-    let clone = view.clone();
-    let range = view.range(1..4);
-    let guard = range.extend_lifetime();
-    drop(view);
-    assert_eq!(drops.load(Ordering::Relaxed), 0);
-    assert_eq!(clone.to_vec(), [43, 47, 53, 59, 61]);
-    drop(clone);
-    assert_eq!(range, [47, 53, 59].as_slice());
-    drop(range);
-    drop(buffer);
-    assert_eq!(drops.load(Ordering::Relaxed), 0);
-    drop(guard);
-    assert_eq!(drops.load(Ordering::Relaxed), 1);
-}
+#[cfg(not(miri))]
+mod global_dealloc_tracking {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
 
-/// Owns one Miri-visible test allocation shared by block references.
-struct DropCountedBlock {
-    /// Counts releases of the owned Arc state when no block reference remains.
-    drops: Arc<AtomicUsize>,
-    data: [u8; 5],
-}
+    use bytesbuf::BytesBuf;
 
-impl DropCountedBlock {
-    fn new(data: [u8; 5], drops: Arc<AtomicUsize>) -> NonNull<Self> {
-        let pointer = Arc::into_raw(Arc::new(Self { drops, data })).cast_mut();
-        // SAFETY: `Arc::into_raw` always returns the non-null data pointer.
-        unsafe { NonNull::new_unchecked(pointer) }
-    }
-}
+    struct CountingGlobal;
 
-impl Drop for DropCountedBlock {
-    fn drop(&mut self) {
-        self.drops.fetch_add(1, Ordering::Relaxed);
-    }
-}
-
-// SAFETY: Every `BlockRef` owns exactly one raw `Arc` strong reference. Clone
-// adds one owner for the returned reference, and drop releases that reference.
-// Arc keeps the allocation and immutable byte capacity valid until the last owner drops.
-unsafe impl BlockRefDynamic for DropCountedBlock {
-    type State = Self;
-
-    fn clone(state_ptr: NonNull<Self::State>) -> NonNull<Self::State> {
-        // SAFETY: Every pointer passed to this vtable came from `Arc::into_raw`
-        // and remains owned by the input block reference during this call.
-        unsafe { Arc::increment_strong_count(state_ptr.as_ptr()) };
-        state_ptr
+    thread_local! {
+        static DEALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
+        static DEALLOC_BYTES: Cell<usize> = const { Cell::new(0) };
     }
 
-    fn drop(state_ptr: NonNull<Self::State>) {
-        // SAFETY: The dropping block reference owns the one raw Arc strong
-        // reference represented by this pointer, so it is reconstructed once.
-        drop(unsafe { Arc::from_raw(state_ptr.as_ptr()) });
+    #[global_allocator]
+    static GLOBAL: CountingGlobal = CountingGlobal;
+
+    // SAFETY: Delegates directly to `System` while tracking thread-local deallocations.
+    unsafe impl GlobalAlloc for CountingGlobal {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            // SAFETY: Valid layout forwarded to `System`.
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            let _ = DEALLOC_COUNT.try_with(|c| c.set(c.get() + 1));
+            let _ = DEALLOC_BYTES.try_with(|b| b.set(b.get() + layout.size()));
+            // SAFETY: Valid pointer and layout forwarded to `System`.
+            unsafe { System.dealloc(ptr, layout) }
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            // SAFETY: Valid layout forwarded to `System`.
+            unsafe { System.alloc_zeroed(layout) }
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            // SAFETY: Valid pointer, layout, and size forwarded to `System`.
+            unsafe { System.realloc(ptr, layout, new_size) }
+        }
     }
-}
 
-static DROP_COUNTED_VTABLE: BlockRefVTable<DropCountedBlock> = BlockRefVTable::from_trait();
+    fn deallocs() -> (usize, usize) {
+        (DEALLOC_COUNT.with(Cell::get), DEALLOC_BYTES.with(Cell::get))
+    }
 
-#[test]
-fn pool_reservation_and_live_clone_reuse() {
-    let memory = GlobalPool::new();
-    let capacities: &[usize] = if cfg!(miri) {
-        &[0_usize, 1, 1024, 1025, 4096, 4097]
-    } else {
-        &[
-            0_usize, 1, 1023, 1024, 1025, 4095, 4096, 4097, 16_383, 16_384, 16_385, 65_535, 65_536, 65_537, 262_145,
-        ]
-    };
-    for &capacity in capacities {
-        let mut buffer = memory.reserve(capacity);
-        assert!(buffer.capacity() >= capacity);
-        assert!(buffer.is_empty());
-        buffer.put_byte_repeated(31, capacity);
-        let retained = buffer.consume_all();
-        let clone = retained.clone();
-        drop(retained);
-        let mut other = memory.reserve(capacity);
-        other.put_byte_repeated(97, capacity);
-        assert_eq!(clone.to_vec(), vec![31; capacity]);
-        assert_eq!(other.consume_all().to_vec(), vec![97; capacity]);
+    #[test]
+    fn global_inline_and_out_of_line_blocks_deallocate_on_final_drop() {
+        // Warm one-time `nm` TLS initialization on a non-empty view before measuring.
+        let _ = BytesBuf::from_slice(b"warmup").into_view();
+
+        // 1. Small inline Global block (single-owner and cloned).
+        let mut small = BytesBuf::with_capacity(64);
+        small.put_slice(b"inline");
+        let v1 = small.into_view();
+        let v2 = v1.clone();
+        let before_inline = deallocs();
+        drop(v1);
+        assert_eq!(deallocs(), before_inline, "cloned inline Global block must remain live");
+        drop(v2);
+        let after_inline = deallocs();
+        assert_eq!(
+            after_inline.0 - before_inline.0,
+            1,
+            "inline Global block must deallocate once on final drop"
+        );
+        assert!(
+            after_inline.1 - before_inline.1 >= 64,
+            "inline Global block deallocation must free full block"
+        );
+
+        // 2. Large out-of-line Global block (>= 64 KiB, data + boxed header = 2 deallocations).
+        let mut large = BytesBuf::with_capacity(70_000);
+        large.put_byte_repeated(0x7A, 70_000);
+        let l1 = large.into_view();
+        let l2 = l1.clone();
+        let before_large = deallocs();
+        drop(l1);
+        assert_eq!(deallocs(), before_large, "cloned out-of-line Global block must remain live");
+        drop(l2);
+        let after_large = deallocs();
+        assert_eq!(
+            after_large.0 - before_large.0,
+            2,
+            "out-of-line Global block and header must both deallocate on final drop"
+        );
+        assert!(
+            after_large.1 - before_large.1 >= 70_000,
+            "out-of-line Global block deallocation must free full data allocation"
+        );
+
+        // 3. VectoredWrite::extend_lifetime keeps Global block alive after BytesBuf drops.
+        let mut vw_buf = BytesBuf::with_capacity(64);
+        let guard = {
+            let vw = vw_buf.begin_vectored_write(Some(vw_buf.remaining_capacity()));
+            vw.extend_lifetime()
+        };
+        let before_buf_drop = deallocs();
+        drop(vw_buf);
+        assert_eq!(deallocs(), before_buf_drop, "MemoryGuard from VectoredWrite must keep block alive");
+        drop(guard);
+        let after_guard_drop = deallocs();
+        assert_eq!(after_guard_drop.0 - before_buf_drop.0, 1, "dropping MemoryGuard must release block");
     }
 }

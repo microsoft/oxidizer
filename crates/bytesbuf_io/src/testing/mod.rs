@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Utilities for testing code that uses `bytesbuf_io` abstractions.
+//! Test fakes and utilities for `bytesbuf_io` consumers.
 
 #![allow(unknown_lints, reason = "the pinned and latest Clippy versions expose different async lints")]
 

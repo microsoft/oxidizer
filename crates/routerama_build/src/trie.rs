@@ -222,7 +222,7 @@ fn check_bucket(leaves: &[Leaf], prefix: &str, is_rest: bool, out: &mut Vec<Stri
         if names.len() > 1 {
             let path = if is_rest { format!("{prefix}/**") } else { prefix.to_owned() };
             let path = if path.is_empty() { "/".to_owned() } else { path };
-            let verb = verb.map(|verb| format!(":{verb}")).unwrap_or_default();
+            let verb = verb.map_or_default(|verb| format!(":{verb}"));
             out.push(format!(
                 "conflicting routes: `{method} {path}{verb}` maps to multiple names ({}); each HTTP method and path may resolve to only one route",
                 names.join(", ")

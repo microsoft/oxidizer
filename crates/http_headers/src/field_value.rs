@@ -1419,7 +1419,7 @@ mod tests {
         }
 
         fn take_captured() -> Vec<[u8; INLINE_CAPACITY]> {
-            DROP_OBSERVER.with(|slot| slot.borrow_mut().as_mut().map(std::mem::take).unwrap_or_default())
+            DROP_OBSERVER.with(|slot| slot.borrow_mut().as_mut().map_or_default(std::mem::take))
         }
     }
 

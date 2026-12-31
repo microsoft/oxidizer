@@ -19,7 +19,7 @@ repository = "https://github.com/microsoft/oxidizer/tree/main/crates/fetch_winht
 
 [package.metadata.cargo_check_external_types]
 allowed_external_types = [
-    "bytesbuf::mem::opaque_memory::OpaqueMemory",
+    "bytesbuf::buffer_allocator::BufferAllocator",
     "fetch::client_builder::HttpClientBuilder",
     # The implementation crate contains the transport. This crate re-exports
     # its supported public API.

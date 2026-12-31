@@ -19,13 +19,10 @@ repository = "https://github.com/microsoft/oxidizer/tree/main/crates/fetch"
 
 [package.metadata.cargo_check_external_types]
 allowed_external_types = [
-    "bytesbuf::mem::opaque_memory::OpaqueMemory",
-    "bytesbuf::mem::has_memory::HasMemory",
-    "bytesbuf::mem::memory::Memory",
-    "bytesbuf::mem::memory_shared::MemoryShared",
     "arty::io::handle::Io",
     "arty::task::context::Context",
     "arty::task::scheduler::Scheduler",
+    "bytesbuf::buffer_allocator::BufferAllocator",
     "fetch_options::*",
     "fetch_tls::*",
     "http::*",

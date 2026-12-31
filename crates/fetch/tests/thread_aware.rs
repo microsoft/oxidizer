@@ -5,10 +5,9 @@
 
 use std::assert_eq;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Barrier, LazyLock};
+use std::sync::{Arc, Barrier};
 
 use bytes::Bytes;
-use bytesbuf::mem::GlobalPool;
 use fetch::HttpClient;
 use fetch::fake::FakeDeps;
 use fetch::tokio::TokioDeps;
@@ -18,8 +17,6 @@ use thread_aware::{ThreadAware, ThreadBuilder};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
-
 #[test]
 fn client_relocation_does_not_reconfigure_pipeline() {
     let counts = Arc::new(AtomicUsize::new(0));
@@ -27,11 +24,7 @@ fn client_relocation_does_not_reconfigure_pipeline() {
 
     let client = HttpClient::builder_fake(
         http::StatusCode::OK,
-        FakeDeps::new(
-            &tick::ClockControl::new().to_clock(),
-            http_extensions::HttpBodyBuilder::new_fake(),
-            Sink::noop(),
-        ),
+        FakeDeps::with_clock(&tick::ClockControl::new().to_clock(), Sink::noop()),
     )
     .custom_pipeline(move |dispatch, _| {
         clone.fetch_add(1, Ordering::Relaxed);
@@ -72,7 +65,7 @@ fn client_relocation_does_not_reconfigure_pipeline() {
 async fn tokio_client_relocated_ensure_works() {
     let server = serve(Bytes::from("Hello World!")).await;
     let url = server.uri() + "/hello-world";
-    let client = HttpClient::builder_tokio(TokioDeps::new(&tick::Clock::new_tokio(), MEMORY.clone(), Sink::noop()))
+    let client = HttpClient::builder_tokio(TokioDeps::new(&tick::Clock::new_tokio(), Sink::noop()))
         .insecure_allow_http()
         .build();
 

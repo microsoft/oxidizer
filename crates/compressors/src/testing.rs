@@ -6,90 +6,74 @@
 //! Anything used by more than one test module lives here, so the production modules carry only
 //! production code. Module-local helpers stay where they are used.
 
+use std::alloc::{AllocError, Allocator, Global, Layout};
 use std::num::NonZeroUsize;
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 
-use bytesbuf::mem::{CallbackMemory, GlobalPool};
+use bytesbuf::alloc::BufferAllocator;
 use bytesbuf::{BytesBuf, BytesView};
-use thread_aware::{Thread, ThreadAware};
 
 use crate::core::{Compress, Compression, CompressionInternal, Destination, Output};
 use crate::{Error, Resources, Result};
 
-/// The general-purpose provider owned by the unit-test binary.
-pub(crate) static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
+/// The general-purpose allocator owned by the unit-test binary.
+pub(crate) static MEMORY: LazyLock<BufferAllocator> = LazyLock::new(BufferAllocator::global);
 
 /// The general-purpose compression resources owned by the unit-test binary.
-pub(crate) static RESOURCES: LazyLock<Resources> = LazyLock::new(|| Resources::new(MEMORY.clone()));
+pub(crate) static RESOURCES: LazyLock<Resources> = LazyLock::new(Resources::new);
 
-/// Operations requested from a [`counting_memory`] provider.
-///
-/// A cloneable handle to the counters. A test can retain it after moving the provider
-/// into a [`Resources`][crate::Resources].
+/// Operations requested from a [`counting_memory`] allocator.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MemoryActivity {
     reservations: Arc<AtomicUsize>,
-    relocations: Arc<AtomicUsize>,
 }
 
 impl MemoryActivity {
-    /// The number of buffer reservations from the provider.
+    /// The number of buffer allocations from the allocator.
     pub(crate) fn reservations(&self) -> usize {
         self.reservations.load(Ordering::SeqCst)
     }
-
-    /// The number of reported provider moves.
-    pub(crate) fn relocations(&self) -> usize {
-        self.relocations.load(Ordering::SeqCst)
-    }
 }
 
-/// The state a [`counting_memory`] provider carries: the wrapped provider and the counters.
-///
-/// `CallbackMemory`'s reservation function is a bare `fn` pointer and cannot capture, so everything
-/// it needs lives here.
 #[derive(Clone, Debug)]
-pub(crate) struct CountingData {
-    inner: GlobalPool,
+pub(crate) struct CountingAllocator {
     activity: MemoryActivity,
 }
 
-impl ThreadAware for CountingData {
-    fn relocate(&mut self, source: Option<&Thread>, destination: &Thread) {
-        self.activity.relocations.fetch_add(1, Ordering::SeqCst);
-        self.inner.relocate(source, destination);
+// SAFETY: Delegates directly to `Global`.
+unsafe impl Allocator for CountingAllocator {
+    fn allocate(&self, layout: Layout) -> std::result::Result<NonNull<[u8]>, AllocError> {
+        self.activity.reservations.fetch_add(1, Ordering::SeqCst);
+        Global.allocate(layout)
+    }
+
+    unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+        // SAFETY: Forwarding to `Global`.
+        unsafe { Global.deallocate(ptr, layout) };
     }
 }
 
-fn count_reserve(data: &CountingData, min_bytes: usize) -> BytesBuf {
-    data.activity.reservations.fetch_add(1, Ordering::SeqCst);
-    data.inner.reserve(min_bytes)
-}
-
-/// A memory provider that records what is asked of it.
-///
-/// For tests that need to prove the crate drew its buffers from the caller's provider rather than
-/// one of its own, or that a relocation reached it. Built on `bytesbuf`'s own `CallbackMemory`
-/// rather than a hand-written [`Memory`] impl, which is the extension point that exists for this.
-pub(crate) fn counting_memory() -> (CallbackMemory<CountingData>, MemoryActivity) {
+/// An allocator that records how many allocations the crate requests from it.
+pub(crate) fn counting_memory() -> (CountingAllocator, MemoryActivity) {
     let activity = MemoryActivity::default();
-    let data = CountingData {
-        inner: MEMORY.clone(),
-        activity: activity.clone(),
-    };
-
-    (CallbackMemory::new(data, count_reserve), activity)
+    (
+        CountingAllocator {
+            activity: activity.clone(),
+        },
+        activity,
+    )
 }
 
-/// A view over `bytes`, allocated from the unit-test binary's provider.
+/// A view over `bytes`.
 pub(crate) fn view(bytes: &[u8]) -> BytesView {
-    BytesView::copied_from_slice(bytes, &*MEMORY)
+    BytesBuf::from_slice(bytes).into_view()
 }
 
 /// A view over `bytes` split into `segment`-sized spans, exercising the multi-segment paths.
 pub(crate) fn fragmented(bytes: &[u8], segment: usize) -> BytesView {
-    BytesView::from_views(bytes.chunks(segment).map(|chunk| BytesView::copied_from_slice(chunk, &*MEMORY)))
+    BytesView::from_views(bytes.chunks(segment).map(|s| BytesBuf::from_slice(s).into_view()))
 }
 
 /// A chunk size, for the builders and pumps that require a non-zero one.

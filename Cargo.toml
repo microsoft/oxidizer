@@ -7,7 +7,7 @@ members = ["crates/*"]
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.100"
 authors = ["The Oxidizer Project Authors"]
 license = "MIT"
 homepage = "https://github.com/microsoft/oxidizer"
@@ -101,7 +101,6 @@ bytemuck = { version = "1.25.0", default-features = false }
 bytes = { version = "1.11.1", default-features = false }
 bytesbuf = { path = "crates/bytesbuf", default-features = false, version = "0.16.2" }
 bytesbuf_io = { path = "crates/bytesbuf_io", default-features = false, version = "0.16.2" }
-bytesbuf_testing = { path = "crates/bytesbuf_testing", default-features = false }
 cachet = { path = "crates/cachet", default-features = false, version = "0.21.1" }
 cachet_memory = { path = "crates/cachet_memory", default-features = false, version = "0.11.2" }
 cachet_service = { path = "crates/cachet_service", default-features = false, version = "0.6.4" }
@@ -454,6 +453,14 @@ wildcard_imports = "allow"
 
 # Repository-specific Clippy lint policy beyond the Anvil catalog.
 panic = "warn"
+# New Rust 1.100 clippy lints that trigger widely in pre-existing code.
+assert_is_empty = "allow"
+chunks_exact_to_as_chunks = "allow"
+empty_enums = "allow"
+needless_range_loop = "allow"
+redundant_else = "allow"
+redundant_field_names = "allow"
+unused_async_trait_impl = "allow"
 
 # >>> anvil-managed: anvil-workspace-spellotron
 [workspace.metadata.spellotron.vocabulary]

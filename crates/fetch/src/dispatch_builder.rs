@@ -47,7 +47,6 @@ pub(crate) fn create_dispatch_handler(options: ClientOptions, transport: &Transp
     feature = "compression-zstd"
 ))]
 mod decompression {
-    use bytesbuf::mem::HasMemory as _;
     use compressors::Resources;
     use http_compression::{Client, Compression, CompressionLayer};
     use layered::Layer as _;
@@ -65,7 +64,7 @@ mod decompression {
         }
 
         let formats = options.formats.iter().map(|format| format.format()).collect::<Vec<_>>();
-        let layer = Compression::client(Resources::new(body_builder.memory())).decompress_responses(&formats);
+        let layer = Compression::client(Resources::new_in(body_builder.allocator().clone())).decompress_responses(&formats);
         let layer = layer.limits(options.limits());
         Some(layer)
     }

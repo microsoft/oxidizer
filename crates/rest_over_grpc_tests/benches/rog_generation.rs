@@ -8,7 +8,6 @@
 #![allow(clippy::unwrap_used, clippy::panic, reason = "invalid benchmark fixtures must fail the run")]
 #![allow(clippy::needless_pass_by_value, reason = "Gungraun owns prepared inputs")]
 #![expect(
-    clippy::exit,
     clippy::missing_docs_in_private_items,
     unused_qualifications,
     reason = "metabench emits Gungraun entry points"
@@ -118,7 +117,7 @@ fn verified_write(input: WriteInput) -> WriteInput {
 fn verify() {
     for size in [1, 4, 16] {
         let bytes = descriptor_bytes(size);
-        let services = from_fds(bytes.clone());
+        let services = from_fds(bytes);
         assert_eq!(services.len(), size);
         for openapi in [false, true] {
             let input = write_input(size, openapi);

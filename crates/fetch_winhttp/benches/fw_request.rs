@@ -54,7 +54,7 @@ mod windows {
     use alloc_tracker::Session as AllocSession;
     use benchmarking::time_sample_async;
     use bytes::Bytes;
-    use bytesbuf::BytesView;
+    use bytesbuf::BytesBuf;
     use criterion::measurement::WallTime;
     use criterion::{BenchmarkGroup, Criterion};
     use fetch_winhttp::WinHttpTlsConfig;
@@ -363,13 +363,13 @@ mod windows {
         let test_client = warmed_client(&[Version::HTTP_11], WinHttpTlsConfig::default(), &url);
         let payload = vec![b's'; len];
         assert_request_shape(false, len, |shape_url| {
-            let frame = BytesView::copied_from_slice(&payload, &test_client.body_builder);
+            let frame = BytesBuf::from_slice(&payload).into_view();
             let body = test_client.body_builder.stream(futures::stream::iter([Ok(frame)]));
             drop(block_on(test_client.client.post(shape_url).body(body).fetch_text_body()).unwrap());
         });
 
         measure(group, allocs, time, name, |_| async {
-            let frame = BytesView::copied_from_slice(&payload, &test_client.body_builder);
+            let frame = BytesBuf::from_slice(&payload).into_view();
             let body = test_client.body_builder.stream(futures::stream::iter([Ok(frame)]));
 
             let request = test_client.client.post(url.as_str()).body(body);

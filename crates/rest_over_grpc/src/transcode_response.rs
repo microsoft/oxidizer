@@ -264,7 +264,6 @@ impl StreamingResponse {
     /// Consumes the response, returning its stream of encoded body frames.
     ///
     /// See [`Self::new`] for a raw frame example.
-    #[must_use]
     pub fn into_frames(self) -> FrameStream {
         self.frames
     }
@@ -273,7 +272,6 @@ impl StreamingResponse {
     /// stream of encoded body frames.
     ///
     /// See [`Self::new`] for a raw frame example.
-    #[must_use]
     pub fn into_parts(self) -> (HeaderValue, HeaderMap, FrameStream) {
         (self.content_type, self.headers, self.frames)
     }

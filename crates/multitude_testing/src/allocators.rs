@@ -139,7 +139,7 @@ unsafe impl Allocator for PanicOnceAllocator {
     fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
         let remaining = self
             .remaining_before_panic
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
                 Some(if value == 0 { usize::MAX } else { value - 1 })
             })
             .unwrap_or_else(|remaining| remaining);

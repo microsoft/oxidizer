@@ -8,11 +8,11 @@
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::LazyLock;
 
-use bytesbuf::mem::GlobalPool;
+use bytesbuf::BytesBuf;
 use compressors::format::Format;
 use compressors::{DecompressorLimits, Level, Resources};
 
-static RESOURCES: LazyLock<Resources> = LazyLock::new(|| Resources::new(GlobalPool::new()));
+static RESOURCES: LazyLock<Resources> = LazyLock::new(Resources::new);
 
 #[test]
 fn compression_levels_accept_exactly_the_portable_range() {
@@ -79,20 +79,19 @@ fn decompressor_limit_fallbacks_fill_an_unset_output_bound() {
 }
 
 #[test]
-fn resources_expose_usable_memory() {
+fn resources_expose_usable_allocator() {
     let resources = &RESOURCES;
     assert!(
-        resources.memory().reserve(16).remaining_capacity() >= 16,
-        "the memory provider must be reachable"
+        BytesBuf::with_capacity_in(16, resources.allocator().clone()).remaining_capacity() >= 16,
+        "the allocator must be reachable"
     );
     assert!(format!("{resources:?}").contains("Resources"));
 }
 
 #[test]
-fn resources_require_an_application_provider() {
-    let memory = GlobalPool::new();
-    let resources = Resources::new(memory);
-    assert!(resources.memory().reserve(16).remaining_capacity() >= 16);
+fn resources_accept_custom_allocator() {
+    let resources = Resources::new_in(std::alloc::Global);
+    assert!(BytesBuf::with_capacity_in(16, resources.allocator().clone()).remaining_capacity() >= 16);
 }
 
 #[test]

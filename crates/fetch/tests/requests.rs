@@ -3,11 +3,9 @@
 
 //! Integration tests exercising real network requests through the HTTP client.
 
-use std::sync::LazyLock;
 use std::time::Duration;
 
 use bytes::Bytes;
-use bytesbuf::mem::GlobalPool;
 use fetch::options::{ConnectionLifetime, ConnectionPoolOptions, PoolIndex};
 use fetch::telemetry::ConnectionInfo;
 use fetch::tokio::TokioDeps;
@@ -19,8 +17,6 @@ use ohno::ErrorExt as _;
 use tick::ClockControl;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
-
-static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
 
 #[cfg_attr(
     miri,
@@ -168,7 +164,7 @@ async fn json_borrowed() {
 async fn connection_info_attached_and_recreated_after_max_lifetime() {
     let control = ClockControl::new();
     let max_age = Duration::from_mins(1);
-    let client = HttpClient::builder_tokio(TokioDeps::new(&control.to_clock(), MEMORY.clone(), Sink::noop()))
+    let client = HttpClient::builder_tokio(TokioDeps::new(&control.to_clock(), Sink::noop()))
         .insecure_allow_http()
         .connection_pool_options(
             // Disable idle eviction so advancing the fake clock past `max_age` isolates lifetime poisoning.
@@ -214,7 +210,7 @@ async fn connection_info_attached_and_recreated_after_max_lifetime() {
 }
 
 fn create_builder() -> HttpClientBuilder {
-    HttpClient::builder_tokio(TokioDeps::new(&ClockControl::new().to_clock(), MEMORY.clone(), Sink::noop())).insecure_allow_http()
+    HttpClient::builder_tokio(TokioDeps::new(&ClockControl::new().to_clock(), Sink::noop())).insecure_allow_http()
 }
 
 async fn serve(body: impl Into<Bytes>) -> MockServer {

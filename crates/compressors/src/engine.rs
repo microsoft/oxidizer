@@ -4,7 +4,7 @@
 use std::mem::MaybeUninit;
 use std::num::{NonZeroU64, NonZeroUsize};
 
-use bytesbuf::mem::OpaqueMemory;
+use bytesbuf::alloc::BufferAllocator;
 use bytesbuf::{BytesBuf, BytesView};
 
 use crate::core::{Destination, Output};
@@ -164,10 +164,9 @@ enum StreamContinuation {
 /// and no `std::io` trait is involved.
 #[derive(Debug)]
 pub(crate) struct Pump {
-    memory: OpaqueMemory,
     chunk_size: usize,
     input: BytesView,
-    output: BytesBuf,
+    output: BytesBuf<BufferAllocator>,
     total_in: u64,
     total_out: u64,
     streams: u64,
@@ -207,16 +206,11 @@ fn tighter(engine: Option<u64>, buffered: Option<u64>) -> Option<u64> {
 }
 
 impl Pump {
-    pub(crate) fn new(memory: OpaqueMemory, chunk_size: NonZeroUsize) -> Self {
+    pub(crate) fn new(allocator: BufferAllocator, chunk_size: NonZeroUsize) -> Self {
         Self {
-            memory,
             chunk_size: chunk_size.get(),
             input: BytesView::new(),
-            // Reserved on the first pull rather than here. `pull` calls `ensure_output_capacity`
-            // before every engine step anyway, so starting empty makes the same single reservation
-            // at the same point. A codec that is built but never driven costs no output capacity.
-            // This includes a failed build after this field is evaluated.
-            output: BytesBuf::new(),
+            output: BytesBuf::new_in(allocator),
             total_in: 0,
             total_out: 0,
             streams: 0,
@@ -396,21 +390,6 @@ impl Pump {
         Some(self.output.consume(self.output.len().min(self.chunk_size)))
     }
 
-    /// Ensures the output buffer has at least `additional_bytes` of spare capacity.
-    // Equivalent mutant: `BytesBuf::reserve` already re-derives `additional_bytes <=
-    // remaining_capacity()` internally and returns immediately once that holds, so calling it
-    // one comparison earlier (right at the `remaining_capacity() == additional_bytes` boundary)
-    // is indistinguishable from skipping the call: either way `reserve` does nothing. Takes the
-    // output buffer and memory provider by reference, rather than `&mut self`, so it borrows
-    // disjointly from `self.input` at the call site.
-    fn ensure_output_capacity(output: &mut BytesBuf, memory: &OpaqueMemory, additional_bytes: usize) {
-        if
-        // #[gamma::skip(cond.always_true, relational.lt_to_le, tag = "equivalent", reason = "BytesBuf::reserve is itself a no-op when the requested spare capacity already exists")]
-        output.remaining_capacity() < additional_bytes {
-            output.reserve(additional_bytes, memory);
-        }
-    }
-
     #[expect(
         clippy::too_many_lines,
         reason = "keeping the state transitions in one loop makes their ordering and terminal paths explicit"
@@ -476,7 +455,21 @@ impl Pump {
                 } else {
                     budget
                 };
-                Self::ensure_output_capacity(&mut self.output, &self.memory, engine_budget);
+                // #[gamma::skip(cond.always_false, cond.always_true, cond.negate, relational.eq_to_ne, tag = "equivalent", reason = "Contiguous reserve on small spare tails is an allocation-coalescing optimization for flushes; all codecs produce identical output bytes regardless of which branch runs.")]
+                if operation == Operation::Flush {
+                    // Only require contiguity for `MIN_FLUSH_OUTPUT` so an existing spare tail
+                    // larger than `MIN_FLUSH_OUTPUT` is reused instead of pushing a fresh block
+                    // on every small flush.
+                    // #[gamma::skip(relational.lt_to_le, tag = "equivalent", reason = "Boundary of MIN_FLUSH_OUTPUT is an internal scratch-buffer coalescing threshold and does not change compressed output bytes.")]
+                    if self.output.first_unfilled_slice().len() < MIN_FLUSH_OUTPUT {
+                        // Discard unusable tiny spare tail before reserving a fresh block so
+                        // repeated small flushes never accumulate dead spare blocks.
+                        drop(self.output.split_off_remaining(self.output.remaining_capacity()));
+                        self.output.reserve_contiguous(engine_budget);
+                    }
+                } else {
+                    self.output.reserve(engine_budget);
+                }
                 let spare = self.output.first_unfilled_slice();
                 let unbounded_budget = usize::MAX;
                 let limit_budget = remaining.map_or(unbounded_budget, |remaining| usize::try_from(remaining).unwrap_or(unbounded_budget));
@@ -647,7 +640,7 @@ mod tests {
             }
         }
         let mut codec = ObservesBudget { calls: Vec::new() };
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(3));
+        let mut pump = Pump::new(MEMORY.clone(), chunk(3));
         assert!(pump.pull(&mut codec, Destination::Stream).unwrap().is_need_input());
         assert_eq!(codec.calls, [(Operation::Process, 3)]);
         codec.calls.clear();
@@ -665,16 +658,12 @@ mod tests {
                 Ok((Step::Continue, input.len() + 1, 0))
             }
         }
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(3));
+        let mut pump = Pump::new(MEMORY.clone(), chunk(3));
         pump.push(view(b"x")).unwrap();
         let error = pump.pull(&mut Overconsumes, Destination::Stream).unwrap_err();
         assert!(error.is_invalid_state());
         assert_eq!(pump.total_in(), 0);
     }
-
-    use std::num::NonZeroU32;
-
-    use bytesbuf::mem::testing::FixedBlockMemory;
 
     use super::*;
     use crate::testing::{MEMORY, chunk, view};
@@ -701,14 +690,14 @@ mod tests {
 
     #[test]
     fn no_progress_while_flushing_is_terminal() {
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(3));
+        let mut pump = Pump::new(MEMORY.clone(), chunk(3));
         pump.flush().unwrap();
         assert!(pump.pull(&mut Stalled, Destination::Stream).unwrap_err().is_invalid_state());
     }
 
     #[test]
     fn pump_state_errors_and_flush_completion() {
-        let memory = || MEMORY.clone().into();
+        let memory = || MEMORY.clone();
         let mut maximum = ceiling(Pump::new(memory(), chunk(3)), u64::MAX);
         maximum.push(view(b"ab")).unwrap();
         maximum.end_input();
@@ -781,7 +770,7 @@ mod tests {
 
     #[test]
     fn reports_need_input_when_empty() {
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(64));
+        let mut pump = Pump::new(MEMORY.clone(), chunk(64));
         let output = pump.pull(&mut Passthrough::default(), Destination::Stream).unwrap();
 
         assert!(output.is_need_input());
@@ -789,7 +778,7 @@ mod tests {
 
     #[test]
     fn round_trips_data_through_the_codec() {
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(64));
+        let mut pump = Pump::new(MEMORY.clone(), chunk(64));
         pump.push(view(b"hello world")).unwrap();
 
         let data = pump
@@ -805,7 +794,7 @@ mod tests {
 
     #[test]
     fn bounds_each_chunk_to_the_configured_size() {
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(4));
+        let mut pump = Pump::new(MEMORY.clone(), chunk(4));
         pump.push(view(b"abcdefghij")).unwrap();
 
         let data = pump
@@ -841,7 +830,7 @@ mod tests {
             }
         }
 
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(10));
+        let mut pump = Pump::new(MEMORY.clone(), chunk(10));
         pump.push(view(&[0_u8; 10])).unwrap();
 
         let data = pump
@@ -883,7 +872,7 @@ mod tests {
             }
         }
 
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(100));
+        let mut pump = Pump::new(MEMORY.clone(), chunk(100));
         pump.push(view(&[0_u8; 150])).unwrap();
 
         let output = pump.pull(&mut OneByteEcho, Destination::Stream).unwrap();
@@ -910,7 +899,7 @@ mod tests {
 
         // Hardcoded literals (rather than `MAX_INPUT_PER_PULL`) so this test actually pins the
         // budget's numeric value instead of trivially matching whatever the constant is set to.
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(64));
+        let mut pump = Pump::new(MEMORY.clone(), chunk(64));
         pump.push(view(&vec![0_u8; 1_048_577])).unwrap();
 
         assert!(pump.pull(&mut SilentConsumer, Destination::Stream).unwrap().is_progress());
@@ -946,12 +935,8 @@ mod tests {
             }
         }
 
-        let large_block = NonZeroU32::new(2_000_000).unwrap();
-        let single_block_memory = FixedBlockMemory::new(large_block);
-
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(64));
-        pump.push(BytesView::copied_from_slice(&vec![0_u8; 1_048_578], &single_block_memory))
-            .unwrap();
+        let mut pump = Pump::new(MEMORY.clone(), chunk(64));
+        pump.push(BytesView::from(vec![0_u8; 1_048_578])).unwrap();
 
         assert!(
             pump.pull(&mut SmallFirstThenGreedy::default(), Destination::Stream)
@@ -967,7 +952,7 @@ mod tests {
 
     #[test]
     fn flush_returns_to_the_open_state() {
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(64));
+        let mut pump = Pump::new(MEMORY.clone(), chunk(64));
         pump.push(view(b"flush me")).unwrap();
         pump.flush().unwrap();
 
@@ -982,7 +967,7 @@ mod tests {
 
     #[test]
     fn flush_is_idempotent_while_still_pending() {
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(64));
+        let mut pump = Pump::new(MEMORY.clone(), chunk(64));
         pump.flush().unwrap();
         pump.flush().unwrap();
 
@@ -991,7 +976,7 @@ mod tests {
 
     #[test]
     fn empty_flush_completes_without_output() {
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(64));
+        let mut pump = Pump::new(MEMORY.clone(), chunk(64));
         pump.flush().unwrap();
 
         assert!(pump.pull(&mut Passthrough::default(), Destination::Stream).unwrap().is_need_input());
@@ -1000,7 +985,7 @@ mod tests {
 
     #[test]
     fn flush_with_queued_end_input_continues_to_finishing() {
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(64));
+        let mut pump = Pump::new(MEMORY.clone(), chunk(64));
         pump.flush().unwrap();
         pump.end_input();
 
@@ -1032,7 +1017,7 @@ mod tests {
             }
         }
 
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(4));
+        let mut pump = Pump::new(MEMORY.clone(), chunk(4));
         pump.push(view(b"x")).unwrap();
         pump.flush().unwrap();
 
@@ -1048,7 +1033,7 @@ mod tests {
 
     #[test]
     fn rejects_input_and_final_flush_while_flushing() {
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(64));
+        let mut pump = Pump::new(MEMORY.clone(), chunk(64));
         pump.flush().unwrap();
 
         assert!(pump.push(view(b"late")).unwrap_err().is_invalid_state());
@@ -1069,7 +1054,7 @@ mod tests {
             }
         }
 
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(64));
+        let mut pump = Pump::new(MEMORY.clone(), chunk(64));
         assert!(pump.pull(&mut Fails, Destination::Stream).unwrap_err().is_corrupt_data());
         pump.end_input();
 
@@ -1080,7 +1065,7 @@ mod tests {
 
     #[test]
     fn rejects_an_unrequested_flush_completion() {
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(64));
+        let mut pump = Pump::new(MEMORY.clone(), chunk(64));
         assert!(pump.pull(&mut SpuriousFlush, Destination::Stream).unwrap_err().is_invalid_state());
     }
 
@@ -1101,7 +1086,7 @@ mod tests {
             }
         }
 
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(64));
+        let mut pump = Pump::new(MEMORY.clone(), chunk(64));
         pump.push(view(b"input")).unwrap();
         assert!(pump.pull(&mut BadEnd, Destination::Stream).unwrap_err().is_invalid_state());
     }
@@ -1123,7 +1108,7 @@ mod tests {
             }
         }
 
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(64));
+        let mut pump = Pump::new(MEMORY.clone(), chunk(64));
         pump.push(view(b"input")).unwrap();
         pump.end_input();
 
@@ -1149,7 +1134,7 @@ mod tests {
             }
         }
 
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(64));
+        let mut pump = Pump::new(MEMORY.clone(), chunk(64));
         pump.push(view(b"member")).unwrap();
 
         assert!(pump.pull(&mut Recyclable, Destination::Stream).unwrap().is_need_input());
@@ -1184,7 +1169,7 @@ mod tests {
             }
         }
 
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(64));
+        let mut pump = Pump::new(MEMORY.clone(), chunk(64));
         pump.push(view(b"firstsecond")).unwrap();
 
         assert!(pump.pull(&mut FixedFrame, Destination::Stream).unwrap().is_need_input());
@@ -1218,7 +1203,7 @@ mod tests {
             }
         }
 
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(64));
+        let mut pump = Pump::new(MEMORY.clone(), chunk(64));
         pump.push(view(b"member")).unwrap();
         pump.end_input();
 
@@ -1248,7 +1233,7 @@ mod tests {
             }
         }
 
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(64));
+        let mut pump = Pump::new(MEMORY.clone(), chunk(64));
         pump.push(view(b"member")).unwrap();
 
         let error = pump.pull(&mut RejectsAnotherStream, Destination::Stream).unwrap_err();
@@ -1257,7 +1242,7 @@ mod tests {
 
     #[test]
     fn violating_the_input_invariant_panics_before_stepping() {
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(64)); // Bypass the public API (which never leaves input pending in a non-driving state) to
+        let mut pump = Pump::new(MEMORY.clone(), chunk(64)); // Bypass the public API (which never leaves input pending in a non-driving state) to
         // exercise the engine's internal defensive check directly.
         pump.input = view(b"stray input");
         pump.state = State::BetweenStreams;
@@ -1274,7 +1259,7 @@ mod tests {
 
     #[test]
     fn no_progress_with_pending_input_is_terminal() {
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(64));
+        let mut pump = Pump::new(MEMORY.clone(), chunk(64));
         pump.push(view(b"input")).unwrap();
 
         assert!(pump.pull(&mut Stalled, Destination::Stream).unwrap_err().is_invalid_state());
@@ -1282,7 +1267,7 @@ mod tests {
 
     #[test]
     fn rejects_a_second_push_while_input_is_pending() {
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(64));
+        let mut pump = Pump::new(MEMORY.clone(), chunk(64));
         pump.push(view(b"first")).unwrap();
 
         let error = pump.push(view(b"second")).unwrap_err();
@@ -1291,7 +1276,7 @@ mod tests {
 
     #[test]
     fn rejects_push_after_end_input() {
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(64));
+        let mut pump = Pump::new(MEMORY.clone(), chunk(64));
         pump.end_input();
 
         let error = pump.push(view(b"late")).unwrap_err();
@@ -1300,7 +1285,7 @@ mod tests {
 
     #[test]
     fn end_input_is_idempotent() {
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(64));
+        let mut pump = Pump::new(MEMORY.clone(), chunk(64));
         pump.end_input();
         pump.end_input();
 
@@ -1310,7 +1295,7 @@ mod tests {
 
     #[test]
     fn reports_done_after_the_stream_ends() {
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(64));
+        let mut pump = Pump::new(MEMORY.clone(), chunk(64));
         pump.push(view(b"tail")).unwrap();
         pump.end_input();
 
@@ -1336,7 +1321,7 @@ mod tests {
             }
         }
 
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(64));
+        let mut pump = Pump::new(MEMORY.clone(), chunk(64));
         pump.end_input();
 
         let error = pump.pull(&mut NeverEnds, Destination::Stream).unwrap_err();
@@ -1365,7 +1350,7 @@ mod tests {
             }
         }
 
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(64));
+        let mut pump = Pump::new(MEMORY.clone(), chunk(64));
         pump.push(view(b"seed")).unwrap();
 
         let error = pump.pull(&mut Expanding, Destination::Stream).unwrap_err();
@@ -1394,7 +1379,7 @@ mod tests {
 
     #[test]
     fn rejects_output_counts_beyond_the_provided_slice() {
-        let mut pump = Pump::new(MEMORY.clone().into(), chunk(64));
+        let mut pump = Pump::new(MEMORY.clone(), chunk(64));
         pump.push(view(b"input")).unwrap();
 
         let error = pump.pull(&mut Overreports, Destination::Stream).unwrap_err();
@@ -1431,7 +1416,7 @@ mod tests {
 
     #[test]
     fn the_buffering_ceiling_rejects_output_past_the_bound() {
-        let mut pump = ceiling(Pump::new(MEMORY.clone().into(), chunk(64)), 4);
+        let mut pump = ceiling(Pump::new(MEMORY.clone(), chunk(64)), 4);
         pump.push(view(b"too much")).unwrap();
         pump.end_input();
 
@@ -1444,7 +1429,7 @@ mod tests {
     fn the_buffering_ceiling_does_not_bound_a_streaming_destination() {
         // The same pump and the same over-long input as above: only the destination differs, which
         // is what makes this the proof that the ceiling is not a property of the engine's config.
-        let mut pump = ceiling(Pump::new(MEMORY.clone().into(), chunk(64)), 4);
+        let mut pump = ceiling(Pump::new(MEMORY.clone(), chunk(64)), 4);
         pump.push(view(b"too much")).unwrap();
         pump.end_input();
 
@@ -1454,7 +1439,7 @@ mod tests {
 
     #[test]
     fn the_buffering_ceiling_admits_output_ending_exactly_at_the_bound() {
-        let mut pump = ceiling(Pump::new(MEMORY.clone().into(), chunk(64)), 8);
+        let mut pump = ceiling(Pump::new(MEMORY.clone(), chunk(64)), 8);
         pump.push(view(b"exactly!")).unwrap();
         pump.end_input();
 
@@ -1491,14 +1476,14 @@ mod tests {
 
     #[test]
     fn the_buffered_stream_cap_rejects_more_members_than_the_bound() {
-        let mut pump = stream_cap(Pump::new(MEMORY.clone().into(), chunk(64)), 2);
+        let mut pump = stream_cap(Pump::new(MEMORY.clone(), chunk(64)), 2);
         let error = feed_members(&mut pump, 3, Destination::Buffer).unwrap_err();
         assert!(error.is_limit_exceeded(), "got {error}");
     }
 
     #[test]
     fn the_buffered_stream_cap_admits_exactly_the_bound() {
-        let mut pump = stream_cap(Pump::new(MEMORY.clone().into(), chunk(64)), 2);
+        let mut pump = stream_cap(Pump::new(MEMORY.clone(), chunk(64)), 2);
         feed_members(&mut pump, 2, Destination::Buffer).unwrap();
     }
 
@@ -1507,7 +1492,7 @@ mod tests {
         // The same pump and a higher member count than the rejecting case above: only the
         // destination differs, which is what makes this the proof that the cap is not a property
         // of the engine.
-        let mut pump = stream_cap(Pump::new(MEMORY.clone().into(), chunk(64)), 2);
+        let mut pump = stream_cap(Pump::new(MEMORY.clone(), chunk(64)), 2);
         feed_members(&mut pump, 5, Destination::Stream).unwrap();
     }
 
@@ -1535,7 +1520,7 @@ mod tests {
 
         // Whichever side is tighter must be the one that stops it at two members.
         for (engine, buffered) in [(2_u64, 4_u64), (4, 2)] {
-            let mut pump = stream_cap(Pump::new(MEMORY.clone().into(), chunk(64)), buffered);
+            let mut pump = stream_cap(Pump::new(MEMORY.clone(), chunk(64)), buffered);
             let mut codec = BoundedMembers(engine);
 
             pump.push(view(b"member")).unwrap();
@@ -1580,7 +1565,7 @@ mod tests {
         // Whichever side is tighter, the pump must stop at four bytes plus the probe byte. Reading
         // a looser bound lets the engine produce past the tighter one before detection.
         for (maximum, buffered) in [(4, 8), (8, 4)] {
-            let mut pump = ceiling(Pump::new(MEMORY.clone().into(), chunk(64)), buffered);
+            let mut pump = ceiling(Pump::new(MEMORY.clone(), chunk(64)), buffered);
             pump.push(view(b"far too much")).unwrap();
             pump.end_input();
 
@@ -1600,5 +1585,78 @@ mod tests {
                 "maximum {maximum} and ceiling {buffered} must stop at the tighter bound"
             );
         }
+    }
+
+    #[test]
+    fn repeated_small_flushes_reuse_output_spare_capacity() {
+        use std::alloc::{AllocError, Allocator, Global, Layout};
+        use std::ptr::NonNull;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use bytesbuf::alloc::BufferAllocator;
+
+        #[derive(Clone)]
+        struct CountingAlloc(Arc<AtomicUsize>);
+
+        // SAFETY: Delegates directly to `Global` while counting allocations.
+        unsafe impl Allocator for CountingAlloc {
+            fn allocate(&self, layout: Layout) -> std::result::Result<NonNull<[u8]>, AllocError> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Global.allocate(layout)
+            }
+
+            unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+                // SAFETY: Forwarding caller contract to `Global`.
+                unsafe { Global.deallocate(ptr, layout) };
+            }
+        }
+
+        let allocs = Arc::new(AtomicUsize::new(0));
+        let mut pump = Pump::new(BufferAllocator::new(CountingAlloc(Arc::clone(&allocs))), chunk(256));
+        let mut codec = Passthrough::default();
+        let mut out = Vec::new();
+
+        for _ in 0..32 {
+            pump.push(BytesView::from_static(b"hi")).unwrap();
+            pump.flush().unwrap();
+            loop {
+                match pump.pull(&mut codec, Destination::Stream).unwrap() {
+                    Output::Data(data) => out.extend_from_slice(&data.to_vec()),
+                    Output::Progress => {}
+                    Output::NeedInput => break,
+                    Output::Done => unreachable!(),
+                }
+            }
+        }
+
+        assert_eq!(out, b"hi".repeat(32));
+        // 32 small flushes produce 64 bytes total and must reuse the initial block's spare tail
+        // rather than allocating a fresh block on every flush.
+        assert!(
+            allocs.load(Ordering::Relaxed) <= 2,
+            "expected spare tail reuse across small flushes, saw {} allocations",
+            allocs.load(Ordering::Relaxed)
+        );
+
+        // Also cover discarding an unusable tiny spare tail (< MIN_FLUSH_OUTPUT) during Flush.
+        let mut tiny_tail_pump = Pump::new(MEMORY.clone(), chunk(1024));
+        let mut tiny_codec = Passthrough::default();
+        // Fill almost all of the first 1008-byte inline block so remaining spare < MIN_FLUSH_OUTPUT (8).
+        tiny_tail_pump.output.reserve(1008);
+        let fill_len = tiny_tail_pump.output.first_unfilled_slice().len() - 4;
+        tiny_tail_pump.output.put_byte_repeated(0xAA, fill_len);
+        tiny_tail_pump.push(BytesView::from_static(b"tail")).unwrap();
+        tiny_tail_pump.flush().unwrap();
+        let mut flushed = Vec::new();
+        loop {
+            match tiny_tail_pump.pull(&mut tiny_codec, Destination::Stream).unwrap() {
+                Output::Data(data) => flushed.extend_from_slice(&data.to_vec()),
+                Output::Progress => {}
+                Output::NeedInput => break,
+                Output::Done => unreachable!(),
+            }
+        }
+        assert!(flushed.ends_with(b"tail"));
     }
 }

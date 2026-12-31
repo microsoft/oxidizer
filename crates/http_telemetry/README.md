@@ -207,12 +207,12 @@ already in memory, or that is at its end, is copied when the handler returns, an
 comes then. Methods that read a whole body, such as
 [`HttpBody::into_bytes`][__link25], drop it at its end.
 
-The middleware copies the bytes of a streamed body into room that it takes from a
-[`GlobalPool`][__link26] when the first bytes arrive. All layers share the pool.
+The middleware copies the bytes of a streamed body into room that it allocates from a
+[`BytesBuf`][__link26] when the first bytes arrive.
 The room holds the whole size limit, so a length that the other side declares does not decide how
-much memory the middleware uses. The middleware gives the room back when it drops the buffer. The
-pool keeps the memory that it hands out until the process ends, so it holds room for as many
-bodies as were once logged at the same time.
+much memory the middleware uses. The middleware releases the memory back to the global allocator
+when it drops the buffer; the global allocator’s retention policy determines when memory returns
+to the operating system.
 
 ### When the server middleware emits no event
 
@@ -356,7 +356,7 @@ let response = async { service.execute(request).await }
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/http_telemetry">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbtK-eEvEBMQ4bH3cTPZohKdUb0Tre2okgmwcbCUXo1I4JnyJhZIeCaGJ5dGVzYnVmZjAuMTYuMoNpaHR0cC1ib2R5ZTEuMS4waWh0dHBfYm9keYJvaHR0cF9leHRlbnNpb25zZjAuMTcuMoJuaHR0cF90ZWxlbWV0cnllMC4zLjKCZ2xheWVyZWRmMC4zLjEygmhvYnNlcnZlZGYwLjMyLjKCbXRlbXBsYXRlZF91cmllMC44LjE
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbM7laMPsyI08bCRYctyLhUZQbprbxfu47ROYbhIRijCBbQAphZIeCaGJ5dGVzYnVmZjAuMTYuMoNpaHR0cC1ib2R5ZTEuMS4waWh0dHBfYm9keYJvaHR0cF9leHRlbnNpb25zZjAuMTcuMoJuaHR0cF90ZWxlbWV0cnllMC4zLjKCZ2xheWVyZWRmMC4zLjEygmhvYnNlcnZlZGYwLjMyLjKCbXRlbXBsYXRlZF91cmllMC44LjE
  [__link0]: https://crates.io/crates/observed/0.32.2
  [__link1]: https://docs.rs/http_telemetry/0.3.2/http_telemetry/?search=Telemetry
  [__link10]: https://docs.rs/http_telemetry/0.3.2/http_telemetry/?search=TelemetryLayer::route_parameter_data_classes
@@ -376,7 +376,7 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link23]: https://docs.rs/http_telemetry/0.3.2/http_telemetry/?search=TelemetryLayer
  [__link24]: https://docs.rs/http_telemetry/0.3.2/http_telemetry/?search=TelemetryLayer
  [__link25]: https://docs.rs/http_extensions/0.17.2/http_extensions/?search=HttpBody::into_bytes
- [__link26]: https://docs.rs/bytesbuf/0.16.2/bytesbuf/?search=mem::GlobalPool
+ [__link26]: https://docs.rs/bytesbuf/0.16.2/bytesbuf/?search=BytesBuf
  [__link27]: https://docs.rs/http_telemetry/0.3.2/http_telemetry/?search=TelemetryLayer::excluded_paths
  [__link28]: https://docs.rs/fetch
  [__link29]: https://docs.rs/observed/0.32.2/observed/?search=Sink

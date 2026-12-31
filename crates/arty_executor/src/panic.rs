@@ -37,7 +37,6 @@ fn discard_task_panic_payload_with(mut panic: TaskPanicPayload, abort: impl FnOn
             Err(secondary) => panic = secondary,
         }
     }
-    #[expect(unreachable_code, reason = "abort diverges by returning Infallible")]
     match abort(panic) {}
 }
 

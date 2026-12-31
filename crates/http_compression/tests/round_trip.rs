@@ -8,8 +8,7 @@
 use std::num::NonZeroU64;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
-use bytesbuf::BytesView;
-use bytesbuf::mem::GlobalPool;
+use bytesbuf::{BytesBuf, BytesView};
 use compressors::format::Format;
 use compressors::{CompressionStream, CompressorBuilder, DecompressorLimits, Level, Resources};
 use futures::StreamExt as _;
@@ -23,7 +22,7 @@ use ohno::Labeled as _;
 
 const URL: &str = "https://example.com/resource";
 
-static RESOURCES: LazyLock<Resources> = LazyLock::new(|| Resources::new(GlobalPool::new()));
+static RESOURCES: LazyLock<Resources> = LazyLock::new(Resources::new);
 
 /// Compresses well so each transformation has a visible effect.
 fn payload() -> String {
@@ -59,7 +58,7 @@ fn request(body: BytesView, format_token: Option<&'static str>) -> HttpRequest {
 }
 
 fn bytes(text: &str) -> BytesView {
-    BytesView::copied_from_slice(text.as_bytes(), &builder())
+    BytesBuf::from_slice(text.as_bytes()).into_view()
 }
 
 /// Returns the request body as the response body.
@@ -136,7 +135,7 @@ fn buffered_compression_returns_a_buffered_body() {
 fn large_buffered_compression_uses_a_streaming_body() {
     block_on(async {
         let expected = vec![b'x'; 64 * 1024 + 1];
-        let body = BytesView::copied_from_slice(&expected, &builder());
+        let body = BytesBuf::from_slice(&expected).into_view();
         let handler = server().compress_responses(&[Format::Gzip]).layer(echo());
         let mut input = request(body, None);
         input.headers_mut().insert(ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
@@ -409,7 +408,7 @@ fn unsupported_policy_does_not_apply_when_decompression_is_disabled() {
 fn an_unsupported_response_format_is_passed_through_by_default() {
     block_on(async {
         // Unknown encodings are passed through without invoking a codec.
-        let opaque = BytesView::copied_from_slice(b"opaque-unsupported-payload", &builder());
+        let opaque = BytesBuf::from_slice(b"opaque-unsupported-payload").into_view();
         let expected = opaque.clone();
         let handler = client().decompress_responses(&[Format::Gzip]).layer(responds_with(move || {
             HttpResponseBuilder::new_fake()

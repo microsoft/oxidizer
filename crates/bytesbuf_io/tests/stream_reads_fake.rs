@@ -5,22 +5,17 @@
 
 #![cfg(test)]
 
-use std::sync::LazyLock;
-
-use bytesbuf::mem::GlobalPool;
-
-static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
-
 mod read_futures {
+    use std::alloc::Allocator;
     use std::convert::Infallible;
     use std::pin::Pin;
     use std::task::{self, Waker};
 
-    use bytesbuf::mem::testing::TransparentMemory;
-    use bytesbuf::mem::{HasMemory, Memory, MemoryShared};
-    use bytesbuf::{BytesBuf, BytesView};
+    use bytesbuf::BytesBuf;
+    use bytesbuf_io::Read;
+    use bytesbuf_io::ext::ReadExt;
+    use bytesbuf_io::futures::ReadAsFuturesStream;
     use bytesbuf_io::testing::FakeRead;
-    use bytesbuf_io::{Read, ReadAsFuturesStream, ReadExt};
     use futures::{Stream, StreamExt};
     use new_zealand::nz;
     use testing::{YieldFuture, async_test};
@@ -28,8 +23,7 @@ mod read_futures {
     #[test]
     fn smoke_test() {
         async_test(async || {
-            let memory = crate::MEMORY.clone();
-            let contents = BytesView::copied_from_slice(b"Hello, w", &memory);
+            let contents = BytesBuf::from_slice(b"Hello, w").into_view();
             let inner = FakeRead::builder().contents(contents).max_read_size(nz!(2)).build();
 
             let mut futures_stream = inner.into_futures_stream();
@@ -73,40 +67,35 @@ mod read_futures {
         inner: FakeRead,
     }
 
-    impl Memory for YieldThenRead {
-        fn reserve(&self, min_bytes: usize) -> BytesBuf {
-            self.inner.reserve(min_bytes)
-        }
-    }
-
-    impl HasMemory for YieldThenRead {
-        fn memory(&self) -> impl MemoryShared {
-            self.inner.memory()
-        }
-    }
-
     impl Read for YieldThenRead {
         type Error = Infallible;
 
-        async fn read_at_most_into(&mut self, len: usize, into: BytesBuf) -> Result<(usize, BytesBuf), Self::Error> {
+        async fn read_at_most_into<A: Allocator + Clone + Send + 'static>(
+            &mut self,
+            len: usize,
+            into: BytesBuf<A>,
+        ) -> Result<(usize, BytesBuf<A>), Self::Error> {
             YieldFuture::default().await;
             self.inner.read_at_most_into(len, into).await
         }
 
-        async fn read_more_into(&mut self, into: BytesBuf) -> Result<(usize, BytesBuf), Self::Error> {
+        async fn read_into<A: Allocator + Clone + Send + 'static>(
+            &mut self,
+            into: BytesBuf<A>,
+        ) -> Result<(usize, BytesBuf<A>), Self::Error> {
             YieldFuture::default().await;
-            self.inner.read_more_into(into).await
+            self.inner.read_into(into).await
         }
 
-        async fn read_any(&mut self) -> Result<BytesBuf, Self::Error> {
+        async fn read(&mut self) -> Result<BytesBuf, Self::Error> {
             YieldFuture::default().await;
-            self.inner.read_any().await
+            self.inner.read().await
         }
     }
 
     #[test]
     fn formatting_pending_read_preserves_the_active_borrow() {
-        let contents = BytesView::copied_from_slice(b"Hello", &TransparentMemory::new());
+        let contents = BytesBuf::from_slice(b"Hello").into_view();
         let inner = YieldThenRead {
             inner: FakeRead::builder().contents(contents).build(),
         };
@@ -130,8 +119,7 @@ mod read_futures {
     #[test]
     fn pending_on_first_poll_then_returns_result() {
         async_test(async || {
-            let memory = crate::MEMORY.clone();
-            let contents = BytesView::copied_from_slice(b"Hello", &memory);
+            let contents = BytesBuf::from_slice(b"Hello").into_view();
             let inner = YieldThenRead {
                 inner: FakeRead::builder().contents(contents).build(),
             };

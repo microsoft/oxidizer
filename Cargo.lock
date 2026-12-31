@@ -349,6 +349,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "arty_io"
+version = "0.1.0"
+dependencies = [
+ "arty",
+ "arty_io_core",
+ "arty_mio",
+ "bytesbuf",
+ "bytesbuf_io",
+ "futures",
+ "libc",
+ "mio",
+ "parking_lot 0.13.0",
+ "smallvec",
+ "tempfile",
+ "thread_aware",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "arty_io_bench"
+version = "0.1.0"
+dependencies = [
+ "arty",
+ "arty_io",
+ "bytes",
+ "bytesbuf",
+ "bytesbuf_io",
+ "futures",
+ "rallocator",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "arty_io_core"
 version = "0.6.0"
 dependencies = [
@@ -957,19 +991,12 @@ dependencies = [
  "alloc_tracker",
  "benchmarking",
  "bytes",
- "bytesbuf_testing",
  "criterion",
  "gungraun",
- "new_zealand",
  "nm",
- "performables",
- "plurality 0.2.4",
- "seismograph",
  "seismograph_io",
  "smallvec",
  "static_assertions",
- "testing",
- "thread_aware",
 ]
 
 [[package]]
@@ -984,14 +1011,6 @@ dependencies = [
  "ohno 0.5.4",
  "testing",
  "trait-variant",
-]
-
-[[package]]
-name = "bytesbuf_testing"
-version = "0.0.0"
-dependencies = [
- "libc",
- "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -1020,7 +1039,6 @@ dependencies = [
  "serde",
  "serial_test",
  "testing",
- "thread_aware",
  "tick",
  "tokio",
  "tracing",
@@ -2136,7 +2154,6 @@ dependencies = [
  "arty",
  "arty_io_core",
  "arty_mio",
- "bytesbuf",
  "criterion",
  "fetch_hyper",
  "fetch_options",

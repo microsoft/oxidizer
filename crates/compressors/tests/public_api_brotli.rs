@@ -3,7 +3,6 @@
 
 //! Public Brotli format contracts.
 
-use bytesbuf::mem::GlobalPool;
 use compressors::Resources;
 use compressors::brotli::{Quality, WindowSize};
 use compressors::format::Format;
@@ -46,7 +45,7 @@ fn every_valid_window_exponent_is_representable() {
 
 #[test]
 fn brotli_rejects_corrupt_stream() {
-    let resources = Resources::new(GlobalPool::new());
+    let resources = Resources::new();
     let error = compressors::format::decompress(Format::Brotli, [255; 16].as_slice(), &resources).unwrap_err();
 
     assert!(error.is_corrupt_data());

@@ -4,6 +4,13 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 #![cfg_attr(docsrs, feature(doc_cfg))]
+#![cfg_attr(
+    all(doc, feature = "build"),
+    expect(
+        rustdoc::redundant_explicit_links,
+        reason = "`[codegen]` redirects to `#cargo-features` without `build` and to docs.rs for `doc2readme`"
+    )
+)]
 #![doc(html_logo_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/rest_over_grpc/logo.png")]
 #![doc(html_favicon_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/rest_over_grpc/favicon.ico")]
 

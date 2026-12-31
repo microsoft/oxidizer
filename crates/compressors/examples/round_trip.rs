@@ -2,14 +2,12 @@
 // Licensed under the MIT License.
 
 //! Compresses and decompresses a complete buffer.
-
-use bytesbuf::mem::GlobalPool;
 use compressors::format::Format;
 use compressors::{Resources, Result, gzip};
 
 fn main() -> Result<()> {
     // Input views and output buffers use this provider. Reusable engines return to its pool.
-    let resources = Resources::new(GlobalPool::new());
+    let resources = Resources::new();
     let original = b"the quick brown fox jumps over the lazy dog. ".repeat(64);
 
     let compressed = gzip::compress(&*original, &resources)?;

@@ -21,7 +21,6 @@ use std::sync::Arc;
 
 use arty::task::Context;
 use arty_loopback::{LoopbackWorker, MAX_REQUEST_HEADER_BYTES};
-use bytesbuf::mem::GlobalPool;
 use fetch::arty::ArtyDeps;
 use fetch::tls::TlsOptions;
 use fetch::{HttpClient, StatusCode, Version};
@@ -51,7 +50,7 @@ async fn arty_transport_uses_explicit_native_tls(context: Context) {
         .root_certificate(server.root().clone())
         .server_name_override(endpoint.as_str(), SERVER_NAME)
         .build();
-    let client = HttpClient::builder_arty(ArtyDeps::from_context(&context, GlobalPool::new(), Sink::noop()))
+    let client = HttpClient::builder_arty(ArtyDeps::from_context(&context, Sink::noop()))
         .tls_options(tls)
         .supported_http_versions(&[Version::HTTP_11])
         .build();

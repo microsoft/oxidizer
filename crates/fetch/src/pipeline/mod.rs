@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Request pipelines for [`HttpClient`](crate::HttpClient).
+//! Request pipelines for [`HttpClient`].
 //!
 //! A pipeline defines its handlers and their order. The client supports three types:
 //!
@@ -11,7 +11,7 @@
 //! - Minimal contains only the dispatch handler.
 //!
 //! [`PipelineContext`][crate::pipeline::PipelineContext] gives pipeline factories the clock, sink,
-//! router, and other shared dependencies. [`HttpClientBuilder`](crate::HttpClientBuilder) selects
+//! router, and other shared dependencies. [`HttpClientBuilder`] selects
 //! the pipeline type.
 
 mod builder;

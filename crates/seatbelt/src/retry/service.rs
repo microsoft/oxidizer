@@ -322,7 +322,7 @@ where
 mod tests {
     use std::future::poll_fn;
 
-    use layered::{Execute, Layer, Service as _};
+    use layered::{Execute, Layer};
     use observed::Severity;
     use observed_testing::{TEST_ID, test_emitter};
     use tick::ClockControl;

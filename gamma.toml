@@ -8,7 +8,6 @@ exclude-files = [
     "crates/seismograph_protocol/src/testing.rs",
     "crates/fakeable_test/**",
     "crates/arty_testing/**",
-    "crates/bytesbuf_testing/**",
     "crates/fundle_macros_impl_testing/**",
     "crates/http_headers_simd_testing/**",
     "crates/multitude_testing/**",
@@ -31,6 +30,8 @@ exclude-files = [
     "crates/coseva_macros_impl/**",
     "crates/coseva_unsafe/**",
     # Keep the existing package exclusions.
+    "crates/arty_io/**",
+    "crates/arty_io_bench/**",
     "crates/http_headers/**",
     "crates/http_headers_simd/**",
     "crates/rallocator/**",
