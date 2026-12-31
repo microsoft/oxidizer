@@ -2,47 +2,65 @@
 // Licensed under the MIT License.
 
 #![allow(missing_docs, reason = "test module")]
-#![cfg(not(miri))] // Miri cannot run tokio's runtime or spawn OS processes.
 
 //! Integration tests for [`anyspawn_azure::Runtime`].
 //!
-//! These drive the runtime adapter on a real Tokio spawner and clock.
+//! These drive the runtime adapter on Tokio, using a paused Tokio clock and a
+//! manually advanced `tick` clock where time control is part of the scenario.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
 use anyspawn::Spawner;
 use anyspawn_azure::Runtime;
 use azure_core::async_runtime::AsyncRuntime;
-use azure_core::time::Duration;
-use tick::Clock;
+use azure_core::time::Duration as AzureDuration;
+use tick::{Clock, ClockControl};
+struct AbortDrop(mpsc::Sender<()>);
 
-#[tokio::test]
-async fn runtime_spawn_runs_task_to_completion() {
-    let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
-    let ran = Arc::new(AtomicBool::new(false));
-    let ran_in_task = Arc::clone(&ran);
-
-    let task = runtime.spawn(Box::pin(async move {
-        ran_in_task.store(true, Ordering::SeqCst);
-    }));
-    task.await.unwrap();
-
-    assert!(ran.load(Ordering::SeqCst));
+impl Drop for AbortDrop {
+    fn drop(&mut self) {
+        _ = self.0.send(());
+    }
 }
 
-#[tokio::test]
-async fn runtime_spawn_preserves_task_panics_as_join_errors() {
-    let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
-    let error = runtime.spawn(Box::pin(async { panic!("task failed") })).await.unwrap_err();
+#[test]
+fn runtime_spawn_runs_task_to_completion() {
+    // Leave Tokio I/O disabled: Miri on Windows does not support the I/O driver's initialization.
+    let native = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    native.block_on(async {
+        let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
+        let ran = Arc::new(AtomicBool::new(false));
+        let ran_in_task = Arc::clone(&ran);
 
-    let error = error.downcast_ref::<anyspawn::JoinError>().unwrap();
-    assert!(error.is_panic());
-    assert!(!error.is_cancelled());
+        let task = runtime.spawn(Box::pin(async move {
+            ran_in_task.store(true, Ordering::SeqCst);
+        }));
+        task.await.unwrap();
+
+        assert!(ran.load(Ordering::SeqCst));
+    });
+}
+
+#[test]
+fn runtime_spawn_preserves_task_panics_as_join_errors() {
+    // Leave Tokio I/O disabled: Miri on Windows does not support the I/O driver's initialization.
+    let native = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    native.block_on(async {
+        let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
+        let error = runtime.spawn(Box::pin(async { panic!("task failed") })).await.unwrap_err();
+
+        let error = error.downcast_ref::<anyspawn::JoinError>().unwrap();
+        assert!(error.is_panic());
+        assert!(!error.is_cancelled());
+    });
 }
 
 #[test]
 fn runtime_shutdown_preserves_the_join_error() {
+    // Leave Tokio I/O disabled: Miri on Windows does not support the I/O driver's initialization.
     let native = tokio::runtime::Builder::new_current_thread().build().unwrap();
     let runtime = {
         let _entered = native.enter();
@@ -64,6 +82,7 @@ fn executor_reports_shutdown_as_an_io_error_without_running_the_command() {
 
     use azure_identity::Executor;
 
+    // Leave Tokio I/O disabled: Miri on Windows does not support the I/O driver's initialization.
     let native = tokio::runtime::Builder::new_current_thread().build().unwrap();
     let runtime = {
         let _entered = native.enter();
@@ -83,36 +102,75 @@ fn executor_reports_shutdown_as_an_io_error_without_running_the_command() {
     );
 }
 
-#[tokio::test]
-async fn runtime_abort_resolves_without_waiting() {
-    let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
+#[test]
+fn runtime_abort_resolves_without_waiting() {
+    testing::execute_or_terminate_process(|| {
+        // Leave Tokio I/O disabled: Miri on Windows does not support the I/O driver's initialization.
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap()
+            .block_on(async {
+                let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
+                let (dropped, task_dropped) = mpsc::channel();
+                let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+                let guard = AbortDrop(dropped);
+                let mut task = runtime.spawn(Box::pin(async move {
+                    let _guard = guard;
+                    started_tx.send(()).unwrap();
+                    std::future::pending::<()>().await;
+                }));
 
-    // The task never completes on its own; aborting must wake the waiter so the
-    // await resolves rather than hanging forever. The timeout bounds the wait so
-    // a broken `abort` fails the test promptly instead of hanging.
-    let task = runtime.spawn(Box::pin(std::future::pending::<()>()));
-    task.abort();
-
-    tokio::time::timeout(std::time::Duration::from_secs(10), task)
-        .await
-        .expect("abort should wake the waiter so the task resolves promptly")
-        .unwrap();
+                started_rx.await.unwrap();
+                task.abort();
+                // Under paused Tokio time, the runtime drains all runnable tasks (including the
+                // aborted task) before auto-advancing the simulated clock. If `abort()` failed to
+                // wake the task (e.g., under mutation testing), the runtime becomes idle and
+                // immediately advances simulated time so the test fails deterministically without
+                // real-time waiting or hanging.
+                let outcome = tokio::time::timeout(Duration::from_secs(1), &mut task)
+                    .await
+                    .expect("aborted task should complete before simulated time advances");
+                outcome.unwrap();
+                task_dropped.try_recv().expect("aborted task should have dropped its guard");
+            });
+    });
 }
 
-#[tokio::test]
-async fn runtime_sleep_completes() {
-    let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
+#[test]
+fn runtime_sleep_completes_when_the_clock_advances() {
+    /// Records whether polling registered a wake through the controlled clock.
+    struct WakeFlag(AtomicBool);
 
-    runtime.sleep(Duration::milliseconds(1)).await;
+    impl std::task::Wake for WakeFlag {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let control = ClockControl::new();
+    let runtime = Runtime::new(Spawner::new_tokio(None), control.to_clock());
+    let delay = AzureDuration::milliseconds(1);
+    let mut sleep = runtime.sleep(delay);
+    let woken = Arc::new(WakeFlag(AtomicBool::new(false)));
+    let waker = Waker::from(Arc::clone(&woken));
+    let mut context = Context::from_waker(&waker);
+
+    assert!(matches!(sleep.as_mut().poll(&mut context), Poll::Pending));
+    assert!(!woken.0.load(Ordering::SeqCst));
+    control.advance(Duration::try_from(delay).unwrap());
+    assert!(woken.0.load(Ordering::SeqCst));
+    assert!(matches!(sleep.as_mut().poll(&mut context), Poll::Ready(())));
 }
 
-#[tokio::test]
-async fn runtime_yield_now_yields_once_then_completes() {
+#[test]
+fn runtime_yield_now_yields_once_then_completes() {
     use std::task::{Context, Poll};
 
     use futures::task::noop_waker;
 
-    let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
+    let runtime = Runtime::new(Spawner::new_tokio(None), ClockControl::new().to_clock());
     let mut future = runtime.yield_now();
 
     let waker = noop_waker();
@@ -123,66 +181,27 @@ async fn runtime_yield_now_yields_once_then_completes() {
     assert_eq!(future.as_mut().poll(&mut cx), Poll::Ready(()));
 }
 
-#[tokio::test]
-async fn runtime_converts_into_dyn_runtime() {
-    let runtime: Arc<dyn AsyncRuntime> = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio()).into();
+#[test]
+fn runtime_converts_into_dyn_runtime() {
+    // Leave Tokio I/O disabled: Miri on Windows does not support the I/O driver's initialization.
+    let native = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    native.block_on(async {
+        let runtime: Arc<dyn AsyncRuntime> = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio()).into();
 
-    runtime.spawn(Box::pin(async {})).await.unwrap();
+        runtime.spawn(Box::pin(async {})).await.unwrap();
+    });
 }
 
-#[tokio::test]
-async fn runtime_accessors_round_trip() {
-    let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
+#[test]
+fn runtime_accessors_round_trip() {
+    // Leave Tokio I/O disabled: Miri on Windows does not support the I/O driver's initialization.
+    let native = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    native.block_on(async {
+        let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
 
-    // `spawner` and `clock` expose the wrapped components; rebuild from them.
-    let runtime = Runtime::new(runtime.spawner().clone(), runtime.clock().clone());
+        // `spawner` and `clock` expose the wrapped components; rebuild from them.
+        let runtime = Runtime::new(runtime.spawner().clone(), runtime.clock().clone());
 
-    runtime.yield_now().await;
-}
-
-#[cfg(feature = "azure-identity")]
-#[tokio::test]
-async fn runtime_executor_runs_command() {
-    use std::ffi::OsStr;
-
-    use azure_identity::Executor;
-
-    let runtime = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio());
-
-    #[cfg(windows)]
-    let output = runtime
-        .run(OsStr::new("cmd"), &[OsStr::new("/C"), OsStr::new("echo hello")])
-        .await
-        .unwrap();
-    #[cfg(not(windows))]
-    let output = runtime
-        .run(OsStr::new("/bin/sh"), &[OsStr::new("-c"), OsStr::new("echo hello")])
-        .await
-        .unwrap();
-
-    assert!(output.status.success());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("hello"));
-}
-
-#[cfg(feature = "azure-identity")]
-#[tokio::test]
-async fn runtime_converts_into_dyn_executor() {
-    use std::ffi::OsStr;
-
-    use azure_identity::Executor;
-
-    let executor: Arc<dyn Executor> = Runtime::new(Spawner::new_tokio(None), Clock::new_tokio()).into();
-
-    #[cfg(windows)]
-    let output = executor
-        .run(OsStr::new("cmd"), &[OsStr::new("/C"), OsStr::new("echo hello")])
-        .await
-        .unwrap();
-    #[cfg(not(windows))]
-    let output = executor
-        .run(OsStr::new("/bin/sh"), &[OsStr::new("-c"), OsStr::new("echo hello")])
-        .await
-        .unwrap();
-
-    assert!(output.status.success());
+        runtime.yield_now().await;
+    });
 }

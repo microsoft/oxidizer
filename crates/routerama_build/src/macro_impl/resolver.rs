@@ -16,8 +16,9 @@
 use alloc::format;
 use alloc::string::{String, ToString as _};
 use alloc::vec::Vec;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
-use http_path_template::Segment;
 use proc_macro_crate::{FoundCrate, crate_name};
 use proc_macro2::{Ident, TokenStream as TokenStream2};
 use quote::{ToTokens as _, quote};
@@ -26,7 +27,8 @@ use syn::{Error, Fields, ItemEnum};
 
 use super::field::{FieldKind, field_kind, is_capture_cow, is_capture_str_reference, is_option, is_str_reference, uses_capture_lifetime};
 use super::{declared_fields, has_capture_lifetime, has_route_attr, routes_for_variant};
-use crate::{Generator, Route};
+use crate::Route;
+use crate::codegen::PreparedRoutes;
 
 /// A classified field of a resolver variant.
 struct TypedField {
@@ -128,20 +130,7 @@ fn expand_named_with_runtime(
             dynamic_variants.push(classify_dynamic(variant)?);
         }
     }
-    let mut generated_dynamic_names: Vec<(String, Ident)> = Vec::new();
-    for variant in &dynamic_variants {
-        let generated = to_snake_case(&variant.ident.to_string());
-        if let Some((_, previous)) = generated_dynamic_names.iter().find(|(name, _)| *name == generated) {
-            return Err(Error::new(
-                variant.ident.span(),
-                format!(
-                    "dynamic variants `{previous}` and `{}` both generate `add_{generated}`; rename one variant",
-                    variant.ident
-                ),
-            ));
-        }
-        generated_dynamic_names.push((generated, variant.ident.clone()));
-    }
+    check_unique_dynamic_names(&dynamic_variants)?;
     let enum_name = item.ident.clone();
     let resolver_name = explicit_resolver_name.unwrap_or_else(|| Ident::new(&format!("{enum_name}Resolver"), enum_name.span()));
     if resolver_name == enum_name {
@@ -169,6 +158,12 @@ fn expand_named_with_runtime(
 
     let has_static = !static_routes.is_empty();
     let has_dynamic = !dynamic_variants.is_empty();
+    if has_dynamic && builder_name == enum_name {
+        return Err(Error::new(
+            resolver_name.span(),
+            format!("the generated builder type `{builder_name}` collides with the route enum name; choose a different resolver name"),
+        ));
+    }
     let associated_function = if has_dynamic { "builder" } else { "resolver" };
     for variant in &item.variants {
         let name = variant.ident.to_string();
@@ -191,52 +186,74 @@ fn expand_named_with_runtime(
         "Validates the dynamic registrations and builds a [`{resolver_name}`].\n\n# Errors\n\nReturns `routerama::ConfigurationError` containing every invalid or missing dynamic route registration."
     );
     let resolver_type_doc = format!("The generated resolver for [`{enum_name}`].");
-    let (static_any_verb, static_has_captures) = static_routes.iter().fold((false, false), |state, route| {
-        let template = route.template();
-        (
-            state.0 || template.verb().is_some(),
-            state.1
-                || template
-                    .segments()
-                    .iter()
-                    .any(|segment| matches!(segment, Segment::Variable(_) | Segment::Affix { .. })),
-        )
-    });
+    let prepared = PreparedRoutes::new(&static_routes);
+    let static_any_verb = prepared.any_verb();
+    let static_has_captures = prepared.has_captures();
+    let static_max_segments = prepared.max_segments();
 
     let raw_enum = Ident::new(&format!("__{enum_name}Raw"), enum_name.span());
-    let mut generator = Generator::new(raw_enum.to_string(), false);
-    generator.full_api(false);
-    generator.runtime_path(quote! { #runtime::codegen_helpers });
-    generator.add_all(static_routes);
-    let static_resolve_body = if has_static {
-        let raw_impls = generator.generate();
+    let raw_enum_name = raw_enum.to_string();
+    let codegen_runtime = quote! { #runtime::codegen_helpers };
+    let raw_ty = if static_has_captures {
+        quote! { #raw_enum<'p> }
+    } else {
+        quote! { #raw_enum }
+    };
+    let static_arms: Vec<TokenStream2> = static_variants
+        .iter()
+        .map(|variant| convert_arm(variant, &raw_enum, &enum_name, runtime))
+        .collect();
+    let static_resolve_fn = match (has_static, has_dynamic) {
+        (true, true) => {
+            let raw_impls = prepared.generate_scanned(&raw_enum_name, &codegen_runtime);
+            quote! {
+                #raw_impls
 
-        let raw_ty = if static_has_captures {
-            quote! { #raw_enum<'p> }
-        } else {
-            quote! { #raw_enum }
-        };
-        let arms = static_variants
-            .iter()
-            .map(|variant| convert_arm(variant, &raw_enum, &enum_name, runtime));
-        quote! {
-            #raw_impls
-
-            fn __convert_static<'p>(__raw: #raw_ty) -> ::core::result::Result<#typed_ty, #runtime::ResolveError<'p>> {
-                ::core::result::Result::Ok(match __raw { #(#arms)* })
-            }
-            match #raw_enum::__resolve_checked(__method, __path) {
-                ::core::result::Result::Ok(::core::option::Option::Some(__raw)) => __convert_static(__raw),
-                ::core::result::Result::Ok(::core::option::Option::None) => {
-                    ::core::result::Result::Err(#runtime::ResolveError::NotFound(__path))
-                }
-                ::core::result::Result::Err(_) => {
-                    ::core::result::Result::Err(#runtime::ResolveError::InvalidPath(__path))
+                fn __convert_static<'p>(__raw: #raw_ty) -> ::core::result::Result<#typed_ty, #runtime::ResolveError<'p>> {
+                    ::core::result::Result::Ok(match __raw { #(#static_arms)* })
                 }
             }
         }
-    } else {
-        quote! { ::core::result::Result::Err(#runtime::ResolveError::NotFound(__path)) }
+        (true, false) => {
+            let raw_impls = prepared.generate_resolver(&raw_enum_name, false, false, &codegen_runtime);
+            quote! {
+                fn __static_resolve<'p>(
+                    __method: &str,
+                    __path: &'p str,
+                ) -> ::core::result::Result<#typed_ty, #runtime::ResolveError<'p>> {
+                    #raw_impls
+
+                    fn __convert_static<'p>(__raw: #raw_ty) -> ::core::result::Result<#typed_ty, #runtime::ResolveError<'p>> {
+                        ::core::result::Result::Ok(match __raw { #(#static_arms)* })
+                    }
+                    match #raw_enum::__resolve_checked(__method, __path) {
+                        ::core::result::Result::Ok(::core::option::Option::Some(__raw)) => __convert_static(__raw),
+                        ::core::result::Result::Ok(::core::option::Option::None) => {
+                            ::core::result::Result::Err(#runtime::ResolveError::NotFound(__path))
+                        }
+                        ::core::result::Result::Err(_) => {
+                            ::core::result::Result::Err(#runtime::ResolveError::InvalidPath(__path))
+                        }
+                    }
+                }
+            }
+        }
+        (false, false) => quote! {
+            fn __static_resolve<'p>(
+                __method: &str,
+                __path: &'p str,
+            ) -> ::core::result::Result<#typed_ty, #runtime::ResolveError<'p>> {
+                match #runtime::codegen_helpers::with_scanned_path(__path, 0, |_| ()) {
+                    ::core::result::Result::Ok(()) => {
+                        ::core::result::Result::Err(#runtime::ResolveError::NotFound(__path))
+                    }
+                    ::core::result::Result::Err(_) => {
+                        ::core::result::Result::Err(#runtime::ResolveError::InvalidPath(__path))
+                    }
+                }
+            }
+        },
+        (false, true) => quote! {},
     };
 
     let add_methods: Vec<TokenStream2> = dynamic_variants
@@ -278,7 +295,56 @@ fn expand_named_with_runtime(
         })
         .collect();
 
-    let (state_ty, dynamic_resolve_fn) = if has_dynamic {
+    let (state_ty, dynamic_resolve_fn) = if has_dynamic && has_static {
+        (
+            quote! {
+                #runtime::__rt::RawResolver<#runtime::__rt::DynRoute<#extractor_ty>>
+            },
+            quote! {
+                fn __convert_dynamic<'p>(__route: #schema_ty) -> #typed_ty {
+                    match __route {
+                        #( #dynamic_conversion_arms )*
+                        #dynamic_unreachable_arm
+                    }
+                }
+
+                fn __dynamic_resolve_scanned<'p>(
+                    __dyn: &#runtime::__rt::RawResolver<#runtime::__rt::DynRoute<#extractor_ty>>,
+                    __method: &str,
+                    __verb: ::core::option::Option<&str>,
+                    __path: &'p str,
+                    __scanned: &#runtime::codegen_helpers::ScannedPath<'p, '_>,
+                ) -> ::core::result::Result<#typed_ty, #runtime::ResolveError<'p>> {
+                    match #runtime::__rt::RawResolver::resolve_with_scanned(
+                        __dyn,
+                        __method,
+                        __verb,
+                        __scanned,
+                        |__leaf, __route, __scanned| {
+                            let __caps = #runtime::__rt::Captures::new(
+                                __leaf,
+                                __scanned,
+                                #runtime::__rt::DynRoute::capture_order(__route),
+                            );
+                            match (*#runtime::__rt::DynRoute::extractor(__route))(&__caps) {
+                                ::core::result::Result::Ok(__r) => {
+                                    ::core::result::Result::Ok(__convert_dynamic(__r))
+                                }
+                                ::core::result::Result::Err(__err) => {
+                                    ::core::result::Result::Err(__err)
+                                }
+                            }
+                        },
+                    ) {
+                        ::core::option::Option::Some(__result) => __result,
+                        ::core::option::Option::None => {
+                            ::core::result::Result::Err(#runtime::ResolveError::NotFound(__path))
+                        }
+                    }
+                }
+            },
+        )
+    } else if has_dynamic {
         (
             quote! {
                 #runtime::__rt::RawResolver<#runtime::__rt::DynRoute<#extractor_ty>>
@@ -332,18 +398,6 @@ fn expand_named_with_runtime(
     } else {
         (quote! { () }, quote! {})
     };
-    let static_resolve_fn = if has_static || !has_dynamic {
-        quote! {
-            fn __static_resolve<'p>(
-                __method: &str,
-                __path: &'p str,
-            ) -> ::core::result::Result<#typed_ty, #runtime::ResolveError<'p>> {
-                #static_resolve_body
-            }
-        }
-    } else {
-        quote! {}
-    };
 
     let builder_def = if has_dynamic {
         quote! {
@@ -375,30 +429,25 @@ fn expand_named_with_runtime(
         quote! {}
     };
 
-    let resolve_body = if has_dynamic && has_static && !static_any_verb {
-        // A dynamic `:verb` route must not be consumed as a static capture.
-        quote! {
-            let __matched = if #runtime::__rt::RawResolver::splits_verbs(__state)
-                && #runtime::codegen_helpers::split_verb(__path).1.is_some()
-            {
-                ::core::result::Result::Err(#runtime::ResolveError::NotFound(__path))
-            } else {
-                __static_resolve(__method, __path)
-            };
-            match __matched {
-                ::core::result::Result::Err(#runtime::ResolveError::NotFound(_)) => {
-                    __dynamic_resolve(__state, __method, __path)
+    let resolve_body = if has_dynamic && has_static {
+        let scan_dispatch = emit_hybrid_scan_dispatch(
+            runtime,
+            &quote! { __state },
+            static_any_verb,
+            static_max_segments,
+            &quote! {
+                if let ::core::option::Option::Some(__raw) = __resolve_static_raw(__method, __verb, __scanned) {
+                    return __convert_static(__raw);
                 }
-                __matched => __matched,
-            }
-        }
-    } else if has_dynamic && has_static {
+            },
+            &quote! { __dynamic_resolve_scanned(__state, __method, __verb, __path, __scanned) },
+        );
         quote! {
-            match __static_resolve(__method, __path) {
-                ::core::result::Result::Err(#runtime::ResolveError::NotFound(_)) => {
-                    __dynamic_resolve(__state, __method, __path)
+            match #scan_dispatch {
+                ::core::result::Result::Ok(__matched) => __matched,
+                ::core::result::Result::Err(_) => {
+                    ::core::result::Result::Err(#runtime::ResolveError::InvalidPath(__path))
                 }
-                __matched => __matched,
             }
         }
     } else if has_dynamic {
@@ -433,6 +482,11 @@ fn expand_named_with_runtime(
         }
     };
 
+    let path_param = if enum_name == "__Path" {
+        Ident::new("__RouteramaPath", enum_name.span())
+    } else {
+        Ident::new("__Path", enum_name.span())
+    };
     let resolver_def = quote! {
         #[doc = #resolver_type_doc]
         #[derive(Debug)]
@@ -446,16 +500,17 @@ fn expand_named_with_runtime(
             ///
             /// # Errors
             ///
-            /// Returns `routerama::ResolveError` when no route matches or a
-            /// matched route's capture cannot be decoded or converted.
+            /// Returns `routerama::ResolveError` when the path contains a query
+            /// (`?`) or fragment (`#`) delimiter, no route matches, or a matched
+            /// route's capture cannot be decoded or converted.
             #[inline]
-            #visibility fn resolve<'p, P>(
+            #visibility fn resolve<'p, #path_param>(
                 &self,
                 __method: impl ::core::convert::AsRef<str>,
-                __path: &'p P,
+                __path: &'p #path_param,
             ) -> ::core::result::Result<#typed_ty, #runtime::ResolveError<'p>>
             where
-                P: ::core::convert::AsRef<str> + ?Sized,
+                #path_param: ::core::convert::AsRef<str> + ?Sized,
             {
                 #runtime::Resolver::resolve(self, __method, __path)
             }
@@ -466,13 +521,13 @@ fn expand_named_with_runtime(
             type Route<'p> = #typed_ty;
 
             #[inline]
-            fn resolve<'p, P>(
+            fn resolve<'p, #path_param>(
                 &self,
                 __method: impl ::core::convert::AsRef<str>,
-                __path: &'p P,
+                __path: &'p #path_param,
             ) -> ::core::result::Result<#typed_ty, #runtime::ResolveError<'p>>
             where
-                P: ::core::convert::AsRef<str> + ?Sized,
+                #path_param: ::core::convert::AsRef<str> + ?Sized,
             {
                 let __state = &self.__state;
                 let __method = __method.as_ref();
@@ -485,36 +540,34 @@ fn expand_named_with_runtime(
     };
 
     let table = quote! { #runtime::RouteTable };
-    let match_route = if has_dynamic && has_static {
-        let static_match = if static_any_verb {
-            quote! { __match_route(__method, __path) }
-        } else {
-            // As in `resolve`, a dynamic `:verb` route must not be consumed as a static capture.
+    let (static_table, match_route) = if has_dynamic && has_static {
+        let table_fn = prepared.generate_route_table_scanned(&codegen_runtime);
+        let scan_dispatch = emit_hybrid_scan_dispatch(
+            runtime,
+            &quote! { &self.__state },
+            static_any_verb,
+            static_max_segments,
+            &quote! {
+                if let ::core::option::Option::Some(__hit) = __match_route_scanned(__method, __verb, __scanned) {
+                    return ::core::option::Option::Some(__hit);
+                }
+            },
+            &quote! { #runtime::__rt::RawResolver::match_route_with_scanned(&self.__state, __method, __verb, __scanned) },
+        );
+        (
+            Some(table_fn),
             quote! {
-                if #runtime::__rt::RawResolver::splits_verbs(&self.__state)
-                    && #runtime::codegen_helpers::split_verb(__path).1.is_some()
-                {
-                    ::core::result::Result::Ok(::core::option::Option::None)
-                } else {
-                    __match_route(__method, __path)
-                }
-            }
-        };
-        quote! {
-            let __matched = #static_match;
-            match __matched {
-                ::core::result::Result::Ok(::core::option::Option::None) => {
-                    #table::match_route(&self.__state, __method, __path)
-                }
-                __matched => __matched.ok().flatten(),
-            }
-        }
+                #scan_dispatch.ok().flatten()
+            },
+        )
     } else if has_dynamic {
-        quote! { #table::match_route(&self.__state, __method, __path) }
+        (None, quote! { #table::match_route(&self.__state, __method, __path) })
     } else {
-        quote! { __match_route(__method, __path).ok().flatten() }
+        (
+            Some(prepared.generate_route_table(&codegen_runtime)),
+            quote! { __match_route(__method, __path).ok().flatten() },
+        )
     };
-    let static_table = (has_static || !has_dynamic).then(|| generator.generate_route_table());
     // The anonymous block keeps the generated items away from user names.
     let route_table_def = quote! {
         const _: () = {
@@ -750,6 +803,118 @@ fn seen_ident(variant: &Ident) -> Ident {
 fn unraw_ident(ident: &Ident) -> String {
     let ident = ident.to_string();
     String::from(ident.strip_prefix("r#").unwrap_or(&ident))
+}
+
+/// Emits the shared hybrid verb-splitting, scan-capacity, and static-before-dynamic
+/// dispatch block used by both typed `resolve` and `RouteTable::match_route`.
+///
+/// The initial scan captures every offset an eligible static route may read,
+/// while capping the dynamic contribution at `INLINE_SEGMENTS` so deep dynamic
+/// routes defer heap allocation and re-scanning until after static resolution
+/// misses.
+fn emit_hybrid_scan_dispatch(
+    runtime: &TokenStream2,
+    state_expr: &TokenStream2,
+    static_any_verb: bool,
+    static_max_segments: usize,
+    static_attempt_body: &TokenStream2,
+    dynamic_fallback: &TokenStream2,
+) -> TokenStream2 {
+    let split = if static_any_verb {
+        quote! {
+            let (__body, __verb) = #runtime::codegen_helpers::split_verb(__path);
+        }
+    } else {
+        quote! {
+            let (__body, __verb) = if #runtime::__rt::RawResolver::splits_verbs(#state_expr) {
+                #runtime::codegen_helpers::split_verb(__path)
+            } else {
+                (__path, ::core::option::Option::None)
+            };
+        }
+    };
+    let (scan_cap, static_attempt) = if static_any_verb {
+        (
+            quote! { (#static_max_segments).max(__dynamic_cap) },
+            quote! { #static_attempt_body },
+        )
+    } else {
+        // A dynamic `:verb` route must not be consumed as a static capture, and
+        // ineligible static routes must not inflate the shared scan capacity.
+        (
+            quote! {
+                if __verb.is_none() {
+                    (#static_max_segments).max(__dynamic_cap)
+                } else {
+                    __dynamic_cap
+                }
+            },
+            quote! {
+                if __verb.is_none() {
+                    #static_attempt_body
+                }
+            },
+        )
+    };
+    quote! {{
+        #split
+        let __dynamic_cap = #runtime::__rt::RawResolver::max_segments(#state_expr)
+            .min(#runtime::codegen_helpers::INLINE_SEGMENTS);
+        let __scan_cap = #scan_cap;
+        #runtime::codegen_helpers::with_scanned_path(__body, __scan_cap, |__scanned| {
+            #static_attempt
+            #dynamic_fallback
+        })
+    }}
+}
+
+/// Verifies that no two dynamic variants map to the same `add_<snake>` method name,
+/// preserving declaration order and spans for the first conflicting pair.
+fn check_unique_dynamic_names(dynamic_variants: &[TypedVariant]) -> syn::Result<()> {
+    // Heuristic crossover to avoid HashMap overhead on typical small enums while
+    // bounding linear validation work for large generated route enums.
+    const LINEAR_SCAN_LIMIT: usize = 16;
+
+    // #[gamma::skip(cond.always_false, cond.always_true, cond.negate, relational.le_to_ge, relational.le_to_lt, reason = "Both the linear scan and hash map preserve declaration order and report the identical first colliding variant pair; the threshold only selects the lookup structure")]
+    if dynamic_variants.len() <= LINEAR_SCAN_LIMIT {
+        let mut seen: Vec<(String, &Ident)> = Vec::with_capacity(dynamic_variants.len());
+        for variant in dynamic_variants {
+            let generated = to_snake_case(&variant.ident.to_string());
+            if let Some((_, previous)) = seen.iter().find(|(name, _)| *name == generated) {
+                return Err(Error::new(
+                    variant.ident.span(),
+                    format!(
+                        "dynamic variants `{previous}` and `{}` both generate `add_{generated}`; rename one variant",
+                        variant.ident
+                    ),
+                ));
+            }
+            seen.push((generated, &variant.ident));
+        }
+        return Ok(());
+    }
+
+    let mut seen: HashMap<String, &Ident> = HashMap::with_capacity(dynamic_variants.len());
+    for variant in dynamic_variants {
+        let generated = to_snake_case(&variant.ident.to_string());
+        match seen.entry(generated) {
+            Entry::Occupied(entry) => {
+                let previous = *entry.get();
+                let generated = entry.key();
+                return Err(Error::new(
+                    variant.ident.span(),
+                    format!(
+                        "dynamic variants `{previous}` and `{}` both generate `add_{generated}`; rename one variant",
+                        variant.ident
+                    ),
+                ));
+            }
+            Entry::Vacant(entry) => {
+                entry.insert(&variant.ident);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Converts an `UpperCamelCase` variant name into `snake_case`.
@@ -1068,8 +1233,8 @@ mod tests {
         };
         let code = expand_str(item).expect("valid");
         assert!(code.contains("add_plugin"), "{code}");
-        assert!(code.contains("fn __static_resolve"), "{code}");
-        assert!(code.contains("__dynamic_resolve"), "{code}");
+        assert!(code.contains("fn __resolve_static_raw"), "{code}");
+        assert!(code.contains("__dynamic_resolve_scanned"), "{code}");
         assert!(code.contains("fn __convert_dynamic < 'p >"), "{code}");
         assert!(code.contains("Route :: Plugin { name } => Route :: Plugin { name }"), "{code}");
         assert!(code.contains("__convert_dynamic (__r)"), "{code}");
@@ -1109,6 +1274,27 @@ mod tests {
         };
         let error = expand_str(item).expect_err("the generated methods would collide");
         assert!(error.contains("both generate `add_foo`"), "{error}");
+    }
+
+    #[test]
+    fn large_dynamic_enums_report_first_colliding_method_name_in_order() {
+        let item: ItemEnum = parse_quote! {
+            enum Route {
+                V01, V02, V03, V04, V05, V06, V07, V08,
+                V09, V10, V11, V12, V13, V14, V15, V16,
+                Foo,
+                foo,
+                Bar,
+                bar,
+            }
+        };
+        let error = expand_named_with_runtime(item, None, &quote!(::routerama))
+            .expect_err("the generated methods would collide")
+            .to_string();
+        assert!(
+            error.contains("dynamic variants `Foo` and `foo` both generate `add_foo`"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -1322,6 +1508,29 @@ mod tests {
             !code.contains("splits_verbs"),
             "a static verb route must select the direct static-first branch: {code}"
         );
+        assert!(
+            !code.contains("if __verb . is_none ()"),
+            "a static verb route must attempt static matching even when a verb is present: {code}"
+        );
+    }
+
+    #[test]
+    fn static_enum_may_share_unused_builder_name() {
+        let item: ItemEnum = parse_quote! {
+            enum ApiResolverBuilder {
+                #[route(GET, "/a")]
+                A,
+            }
+        };
+        let code = expand_named_with_runtime(
+            item,
+            Some(Ident::new("ApiResolver", proc_macro2::Span::call_site())),
+            &quote!(::routerama),
+        )
+        .expect("static-only enum emits no builder and must not collide with ApiResolverBuilder")
+        .to_string();
+        assert!(code.contains("struct ApiResolver"), "{code}");
+        assert!(!code.contains("struct ApiResolverBuilder"), "{code}");
     }
 
     #[test]
@@ -1334,6 +1543,7 @@ mod tests {
         let code = expand_str(item).expect("valid");
         assert!(!code.contains("splits_verbs"), "{code}");
         assert!(!code.contains("fn __static_resolve"), "{code}");
+        assert!(!code.contains("fn __resolve_static_raw"), "{code}");
         assert!(code.contains("fn add_get_book"), "{code}");
         assert!(code.contains("fn __extract"), "{code}");
     }

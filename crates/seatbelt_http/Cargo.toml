@@ -4,7 +4,7 @@
 [package]
 name = "seatbelt_http"
 description = "HTTP-specific extensions for the seatbelt crate."
-version = "0.15.1"
+version = "0.15.2"
 readme = "README.md"
 keywords = ["oxidizer", "resilience", "seatbelt", "http", "recovery"]
 categories = ["data-structures", "network-programming"]
@@ -60,6 +60,10 @@ required-features = ["retry", "hedging"]
 [[test]]
 name = "retry_routing"
 required-features = ["retry"]
+
+[[test]]
+name = "timeout"
+required-features = ["timeout"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

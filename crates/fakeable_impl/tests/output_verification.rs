@@ -6,9 +6,12 @@ use quote::quote;
 
 use crate as fakeable_impl;
 
+// Expansion snapshots intentionally depend on generated implementation details to provide
+// broad coverage at a practical test cost. Generated identifiers and formatting are not
+// public API guarantees.
 macro_rules! assert_expansion {
     ($tokens:expr) => {
-        assert_snapshot!(testing_aids::render_expansion($tokens));
+        assert_snapshot!(testing::render_expansion($tokens));
     };
 }
 
@@ -1100,7 +1103,7 @@ fn fakeable_avoids_const_generic_binding_collisions() {
             }
         },
     );
-    let rendered = testing_aids::render_expansion(&result);
+    let rendered = testing::render_expansion(&result);
     assert!(rendered.contains("Real(__fakeable_real_1)"));
     assert!(rendered.contains("Fake(__fakeable_fake_1)"));
 }
@@ -1155,7 +1158,7 @@ fn fakeable_rejects_macros_in_impls() {
 #[test]
 fn fakeable_keeps_private_inherent_associated_items_hidden() {
     let result = fakeable_impl::fakeable_impl(quote! {}, quote! { impl MyService { const VERSION: u32 = 1; type Output = u32; } });
-    let rendered = testing_aids::render_expansion(&result);
+    let rendered = testing::render_expansion(&result);
     assert_eq!(rendered.matches("VERSION").count(), 1);
     assert_eq!(rendered.matches("type Output").count(), 1);
 }

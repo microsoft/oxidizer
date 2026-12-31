@@ -12,8 +12,6 @@
 //! slices that stay in the pool, including pin-preserving `Arc`/`Rc`
 //! conversions.
 
-mod common;
-
 use std::any::Any;
 use std::array::from_fn;
 use std::cell::Cell;
@@ -29,8 +27,8 @@ use std::task::{Context, Poll, Waker};
 use std::thread;
 
 use allocator_api2::alloc::Global;
-use common::DropCounter;
 use plurality::{Arc, Box, Coercion, Pool, Rc, coerce};
+use plurality_testing::DropCounter;
 use static_assertions::assert_not_impl_any;
 
 /// Gives pinned unsizing tests a non-default `'static` allocator-reference type.

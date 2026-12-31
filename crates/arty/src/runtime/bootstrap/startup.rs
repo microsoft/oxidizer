@@ -123,7 +123,8 @@ mod tests {
 
         let error = result.err().unwrap();
         assert!(!started.load(Ordering::SeqCst));
-        let mut source: &dyn std::error::Error = &error;
+        // Intentional implementation-detail check: verify monitor startup keeps the injected root cause.
+        let mut source = &error as &dyn std::error::Error;
         while let Some(inner) = source.source() {
             source = inner;
         }

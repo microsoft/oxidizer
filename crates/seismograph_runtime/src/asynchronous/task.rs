@@ -40,6 +40,10 @@ impl Task {
     /// Calls `properties` only when runtime task recording is enabled.
     #[inline]
     pub fn spawned(&mut self, properties: impl FnOnce() -> TaskProperties) {
+        self.spawned_with(properties, EventTimestamp::now);
+    }
+
+    fn spawned_with(&mut self, properties: impl FnOnce() -> TaskProperties, now: impl FnOnce() -> EventTimestamp) {
         self.cancel_on_drop = true;
         if !is_enabled(EventClass::RuntimeTask) {
             return;
@@ -47,7 +51,7 @@ impl Task {
         let properties = properties();
         self.body_size = encode_body_size(properties.body_size);
         self.record_observation(
-            EventTimestamp::now(),
+            now(),
             EventKind::TaskSpawned,
             properties.parent.map_or(0, TaskId::get),
             self.body_size,
@@ -88,8 +92,12 @@ impl Task {
         reason = "public lifecycle mutation methods intentionally use a consistent mutable receiver"
     )]
     pub fn poll_started(&mut self, initial: bool) {
+        self.poll_started_with(initial, EventTimestamp::now);
+    }
+
+    fn poll_started_with(&self, initial: bool, now: impl FnOnce() -> EventTimestamp) {
         seismograph::record(EventClass::RuntimeTask, || {
-            let at = EventTimestamp::now();
+            let at = now();
             let scheduling_delay = self.ready_at.zip(self.last_poll_finished_at).map_or(0, |(ready_at, finished_at)| {
                 crate::runtime::duration_nanos(at, ready_at.max(finished_at))
             });
@@ -108,14 +116,37 @@ impl Task {
     /// Records the end of one poll.
     #[inline]
     pub fn poll_finished(&mut self) {
+        self.poll_finished_with(is_enabled(EventClass::RuntimeTask), EventTimestamp::now, Self::record_event);
+    }
+
+    /// Runs the poll-finish transition with injected clock and recording callbacks.
+    ///
+    /// The injection lets unit tests verify timestamp state without using the
+    /// process-wide recorder.
+    fn poll_finished_with(
+        &mut self,
+        recording_enabled: bool,
+        now: impl FnOnce() -> EventTimestamp,
+        record: impl FnOnce(&dyn Fn() -> Record),
+    ) {
         // #[gamma::skip(stmt.delete_assign, tag = "equivalent", reason = "ready timestamps precede poll completion, so a stale value cannot exceed last_poll_finished_at in the next max() calculation")]
         self.ready_at = None;
-        if !is_enabled(EventClass::RuntimeTask) {
+        if !recording_enabled {
             self.last_poll_finished_at = None;
             return;
         }
-        let finished_at = EventTimestamp::now();
-        self.record_observation(finished_at, EventKind::TaskPollFinished, 0, self.body_size, BacktraceCapture::Never);
+        let finished_at = now();
+        record(&|| {
+            runtime_record(
+                finished_at,
+                EventKind::TaskPollFinished,
+                self,
+                0,
+                self.body_size,
+                0,
+                BacktraceCapture::Never,
+            )
+        });
         self.last_poll_finished_at = Some(finished_at);
     }
 
@@ -127,13 +158,23 @@ impl Task {
     /// poll.
     #[inline]
     pub fn complete(&mut self, outcome: TaskOutcome) {
-        self.record_terminal(outcome);
+        self.record_terminal(outcome, EventTimestamp::now);
         self.cancel_on_drop = false;
     }
 
-    fn record_terminal(&self, outcome: TaskOutcome) {
-        // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "record_observation independently skips recording when RuntimeTask is disabled, so this guard only avoids reading EventTimestamp::now().")]
-        if !is_enabled(EventClass::RuntimeTask) {
+    fn record_terminal(&self, outcome: TaskOutcome, now: impl FnOnce() -> EventTimestamp) {
+        self.record_terminal_with(is_enabled(EventClass::RuntimeTask), outcome, now, Self::record_event);
+    }
+
+    /// Runs the terminal transition with injected clock and recording callbacks.
+    fn record_terminal_with(
+        &self,
+        recording_enabled: bool,
+        outcome: TaskOutcome,
+        now: impl FnOnce() -> EventTimestamp,
+        record: impl FnOnce(&dyn Fn() -> Record),
+    ) {
+        if !recording_enabled {
             return;
         }
         let kind = match outcome {
@@ -146,24 +187,35 @@ impl Task {
         } else {
             BacktraceCapture::Never
         };
-        let at = match outcome {
-            TaskOutcome::Completed | TaskOutcome::Panicked => self.last_poll_finished_at.unwrap_or_else(EventTimestamp::now),
-            TaskOutcome::Cancelled => EventTimestamp::now(),
-        };
-        self.record_observation(at, kind, 0, 0, backtrace);
+        let at = Self::terminal_timestamp(self.last_poll_finished_at, outcome, now);
+        record(&|| runtime_record(at, kind, self, 0, 0, 0, backtrace));
+    }
+
+    fn terminal_timestamp(
+        last_poll_finished_at: Option<EventTimestamp>,
+        outcome: TaskOutcome,
+        now: impl FnOnce() -> EventTimestamp,
+    ) -> EventTimestamp {
+        match outcome {
+            TaskOutcome::Completed | TaskOutcome::Panicked => last_poll_finished_at.unwrap_or_else(now),
+            TaskOutcome::Cancelled => now(),
+        }
     }
 
     fn record_observation(&self, at: EventTimestamp, kind: EventKind, related_id: u64, value_0: u64, backtrace: BacktraceCapture) {
-        seismograph::record(EventClass::RuntimeTask, || {
-            Some(runtime_record(at, kind, self, related_id, value_0, 0, backtrace))
-        });
+        Self::record_event(&|| runtime_record(at, kind, self, related_id, value_0, 0, backtrace));
+    }
+
+    /// Sends an event through the runtime recorder after lazily building it.
+    fn record_event(build: &dyn Fn() -> Record) {
+        seismograph::record(EventClass::RuntimeTask, || Some(build()));
     }
 }
 
 impl Drop for Task {
     fn drop(&mut self) {
         if self.cancel_on_drop {
-            self.record_terminal(TaskOutcome::Cancelled);
+            self.record_terminal(TaskOutcome::Cancelled, EventTimestamp::now);
         }
     }
 }
@@ -193,4 +245,151 @@ fn runtime_record(
         backtrace,
     )
     .location(task.identity.location())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    #[test]
+    fn terminal_timestamp_reuses_the_latest_poll_and_distinguishes_cancellation() {
+        let finished = EventTimestamp::from_ticks(17);
+        assert_eq!(
+            Task::terminal_timestamp(Some(finished), TaskOutcome::Completed, || panic!(
+                "a completed task reuses its poll timestamp"
+            )),
+            finished
+        );
+        assert_eq!(
+            Task::terminal_timestamp(Some(finished), TaskOutcome::Panicked, || panic!(
+                "a panicked task reuses its poll timestamp"
+            )),
+            finished
+        );
+        assert_eq!(
+            Task::terminal_timestamp(Some(finished), TaskOutcome::Cancelled, || EventTimestamp::from_ticks(23)),
+            EventTimestamp::from_ticks(23)
+        );
+        assert_eq!(
+            Task::terminal_timestamp(None, TaskOutcome::Panicked, || EventTimestamp::from_ticks(29)),
+            EventTimestamp::from_ticks(29)
+        );
+    }
+
+    #[test]
+    fn disabled_terminal_recording_does_not_sample_time_or_emit_a_record() {
+        let identity = TaskIdentity::from_location(std::panic::Location::caller());
+        let runtime = RuntimeId::from_raw(1).unwrap();
+        let task = Task::new(runtime, identity);
+
+        task.record_terminal_with(
+            false,
+            TaskOutcome::Completed,
+            || panic!("clock must not be sampled when recording is disabled"),
+            |_| panic!("record must not be emitted when recording is disabled"),
+        );
+    }
+
+    #[test]
+    fn disabled_poll_finish_clears_timestamps_and_resume_stores_the_new_timestamp() {
+        let identity = TaskIdentity::from_location(std::panic::Location::caller());
+        let runtime = RuntimeId::from_raw(1).unwrap();
+        let mut task = Task::new(runtime, identity);
+        task.ready_at = Some(EventTimestamp::from_ticks(5));
+        task.last_poll_finished_at = Some(EventTimestamp::from_ticks(11));
+        let recorded = Cell::new(0);
+
+        task.poll_finished_with(
+            false,
+            || panic!("disabled recording must not read the clock"),
+            |_| panic!("disabled recording must not build an event"),
+        );
+
+        assert_eq!((task.ready_at, task.last_poll_finished_at), (None, None));
+        assert_eq!(recorded.get(), 0);
+
+        task.ready_at = Some(EventTimestamp::from_ticks(17));
+        task.poll_finished_with(
+            true,
+            || EventTimestamp::from_ticks(23),
+            |build| {
+                _ = build();
+                recorded.set(recorded.get() + 1);
+            },
+        );
+
+        assert_eq!(task.ready_at, None);
+        assert_eq!(task.last_poll_finished_at, Some(EventTimestamp::from_ticks(23)));
+        assert_eq!(recorded.get(), 1);
+    }
+
+    #[test]
+    fn terminal_record_reuses_saved_poll_timestamp_except_for_cancellation() {
+        let identity = TaskIdentity::from_location(std::panic::Location::caller());
+        let runtime = RuntimeId::from_raw(1).unwrap();
+        let task = Task {
+            last_poll_finished_at: Some(EventTimestamp::from_ticks(17)),
+            ..Task::new(runtime, identity)
+        };
+
+        for (outcome, kind, backtrace, expected) in [
+            (
+                TaskOutcome::Completed,
+                EventKind::TaskCompleted,
+                BacktraceCapture::Never,
+                EventTimestamp::from_ticks(17),
+            ),
+            (
+                TaskOutcome::Panicked,
+                EventKind::TaskPanicked,
+                BacktraceCapture::Configured,
+                EventTimestamp::from_ticks(17),
+            ),
+            (
+                TaskOutcome::Cancelled,
+                EventKind::TaskCanceled,
+                BacktraceCapture::Never,
+                EventTimestamp::from_ticks(23),
+            ),
+        ] {
+            let mut recorded = None;
+            task.record_terminal_with(
+                true,
+                outcome,
+                || EventTimestamp::from_ticks(23),
+                |build| {
+                    recorded = Some(build());
+                },
+            );
+            assert_eq!(recorded, Some(runtime_record(expected, kind, &task, 0, 0, 0, backtrace)));
+        }
+
+        let task = Task {
+            last_poll_finished_at: None,
+            ..Task::new(runtime, identity)
+        };
+        let mut recorded = None;
+        task.record_terminal_with(
+            true,
+            TaskOutcome::Completed,
+            || EventTimestamp::from_ticks(29),
+            |build| {
+                recorded = Some(build());
+            },
+        );
+        assert_eq!(
+            recorded,
+            Some(runtime_record(
+                EventTimestamp::from_ticks(29),
+                EventKind::TaskCompleted,
+                &task,
+                0,
+                0,
+                0,
+                BacktraceCapture::Never,
+            ))
+        );
+    }
 }

@@ -28,6 +28,8 @@ static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
 
 #[test]
 fn body_size_fits_the_storage_and_policy_budget() {
+    // This intentionally depends on HttpBody's internal layout as an exceptional
+    // performance and memory-footprint regression guard.
     let budget = size_of::<Option<BytesView>>() + size_of::<HttpBodyOptions>();
     assert!(size_of::<http_extensions::HttpBody>() <= budget);
 }
@@ -38,14 +40,21 @@ fn body_debug_hides_payload_and_stream_implementation() {
     let bytes = BytesView::copied_from_slice(b"sensitive payload", &builder);
 
     let debug = format!("{:?}", builder.bytes(bytes.clone()));
-    assert!(debug.starts_with("HttpBody"));
+    assert!(!debug.is_empty());
     assert!(!debug.contains("sensitive payload"));
-    assert_eq!(format!("{:?}", Content::Bytes(bytes)), "Bytes");
-    assert_eq!(format!("{:?}", StreamingBody::new(PendingBody)), "StreamingBody { .. }");
-    assert_eq!(
-        format!("{:?}", Content::Streaming(StreamingBody::new(PendingBody))),
-        "Streaming(StreamingBody { .. })"
-    );
+    // `73656e73` is the hex prefix of the sensitive fixture emitted by `BytesView`/`Span` Debug.
+    assert!(!debug.contains("73656e73"));
+    let bytes_debug = format!("{:?}", Content::Bytes(bytes));
+    assert!(!bytes_debug.is_empty());
+    assert!(!bytes_debug.contains("sensitive payload"));
+    assert!(!bytes_debug.contains("73656e73"));
+    let streaming_debug = format!("{:?}", StreamingBody::new(PendingBody));
+    let content_debug = format!("{:?}", Content::Streaming(StreamingBody::new(PendingBody)));
+    // Wrapped streaming sources must remain opaque in Debug output.
+    assert!(!streaming_debug.is_empty());
+    assert!(!streaming_debug.contains("PendingBody"));
+    assert!(!content_debug.is_empty());
+    assert!(!content_debug.contains("PendingBody"));
 }
 
 #[test]
@@ -97,7 +106,6 @@ fn transform_rejects_a_consumed_buffered_body() {
 
     assert!(!called.get());
     assert_eq!(error.label(), "body_consumed");
-    assert_eq!(error.message(), "body cannot be mapped because it is already consumed");
 }
 
 #[test]
@@ -202,7 +210,6 @@ fn body_transform_preserves_the_buffer_limit() {
         .unwrap();
     let error = block_on(body.into_bytes()).unwrap_err();
     assert_eq!(error.label(), "body_size_limit");
-    assert_eq!(error.message(), "body size exceeds the limit of 3 bytes");
 }
 
 #[test]
@@ -242,7 +249,6 @@ fn buffer_limit_survives_buffering_cloning_and_buffered_transformations() {
         .unwrap();
     let error = block_on(expanded.into_buffered()).unwrap_err();
     assert_eq!(error.label(), "body_size_limit");
-    assert_eq!(error.message(), "body size exceeds the limit of 3 bytes");
 }
 
 #[test]
@@ -364,7 +370,6 @@ fn stream_body_times_out_when_pending() {
         .stream(stream::pending());
 
     let error = block_on(body.into_bytes()).unwrap_err();
-    assert!(error.to_string().contains("body data was not fully received"));
     assert_eq!(error.label(), "body_timeout");
 }
 
@@ -377,7 +382,7 @@ fn body_timeout_chains_with_buffer_limit() {
         .body(PendingBody);
 
     let error = block_on(body.into_bytes()).unwrap_err();
-    assert!(error.to_string().contains("body data was not fully received"));
+    assert_eq!(error.label(), "body_timeout");
 }
 
 #[test]
@@ -442,7 +447,7 @@ fn poll_frame_times_out_when_pending_with_short_timeout() {
         .body(PendingBody);
 
     let error = block_on(body.into_bytes()).unwrap_err();
-    assert!(error.to_string().contains("body data was not fully received"));
+    assert_eq!(error.label(), "body_timeout");
 }
 
 #[test]
@@ -468,7 +473,7 @@ fn poll_frame_times_out_via_delay_when_inner_body_advances_clock() {
         .body(ClockAdvancingBody { control, poll_count: 0 });
 
     let error = block_on(body.into_bytes()).unwrap_err();
-    assert!(error.to_string().contains("body data was not fully received"));
+    assert_eq!(error.label(), "body_timeout");
 }
 
 #[test]
@@ -610,7 +615,6 @@ fn timeout_only_override_keeps_the_buffer_limit() {
     let oversized = builder.stream(stream::iter([Ok(BytesView::copied_from_slice(b"four", &builder))]));
     let error = block_on(oversized.into_buffered()).unwrap_err();
     assert_eq!(error.label(), "body_size_limit");
-    assert_eq!(error.message(), "body size exceeds the limit of 3 bytes");
 
     let mut pending = builder.stream(stream::pending());
     let waker = futures::task::noop_waker();

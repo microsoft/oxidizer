@@ -4,7 +4,7 @@
 [package]
 name = "tick"
 description = "Provides primitives to interact with and manipulate machine time."
-version = "0.11.1"
+version = "0.11.2"
 readme = "README.md"
 keywords = ["time", "clock", "tick", "stopwatch"]
 categories = ["date-and-time"]
@@ -55,7 +55,7 @@ futures = { workspace = true, features = ["default", "executor", "futures-execut
 jiff = { workspace = true, default-features = true }
 ohno = { workspace = true, features = ["app-err"] }
 static_assertions = { workspace = true }
-testing_aids = { path = "../testing_aids" }
+testing = { path = "../testing" }
 thread_aware = { path = "../thread_aware", default-features = false, features = ["test-utils"] }
 tokio = { workspace = true, features = ["sync", "test-util", "time", "rt", "macros", "rt-multi-thread"] }
 
@@ -83,7 +83,7 @@ required-features = ["test-util"]
 
 [[test]]
 name = "controlled_clock"
-required-features = ["test-util", "coarse-time", "tokio"]
+required-features = ["test-util", "coarse-time"]
 
 [[test]]
 name = "timer_boundaries"

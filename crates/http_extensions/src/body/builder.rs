@@ -615,7 +615,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "allocation-count performance coverage is native-only; Miri retains body serialization with bounded payloads"
+        ignore = "the large-payload output-slice-count check is native-only; Miri retains small JSON serialization and supplied-memory-provider coverage"
     )]
     fn json_serialization_makes_few_memory_allocations() {
         #[derive(Serialize)]
@@ -674,13 +674,12 @@ mod tests {
         assert_eq!(body.content_length(), None);
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn fake_builder_works_with_timeouts() {
+    #[test]
+    fn fake_builder_works_with_timeouts() {
         let options = HttpBodyOptions::default().timeout(Duration::from_secs(1));
         let builder = HttpBodyBuilder::new_fake();
 
-        let result = create_stream_body(&builder, b"Hello World", &options).into_text().await.unwrap();
+        let result = block_on(create_stream_body(&builder, b"Hello World", &options).into_text()).unwrap();
 
         assert_eq!(result, "Hello World");
     }

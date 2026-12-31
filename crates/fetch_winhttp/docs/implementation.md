@@ -75,16 +75,20 @@ pub(crate) unsafe trait Bindings: Send + Sync + 'static {
   `RealBindings` rather than passed through the `Bindings` trait, mock tests
   cannot observe it; only a live request can.
 - Tests use the generated `MockBindings`, wrapped in a
-  `BindingsFacade` enum (`Real` / `Mock(Arc<MockBindings>)`), matching
-  `oxidizer_io`'s bindings facade.
+  `BindingsFacade` enum (`Real` / `Mock { bindings: Arc<MockBindings>,
+  registry: ContextRegistry }`), matching `oxidizer_io`'s bindings facade.
+  Cloning a mock facade shares both the mock bindings and the lifecycle's
+  context registry. `mock` creates a fresh registry, while `mock_with_registry`
+  preserves the fixture's supplied registry so installation and synthetic
+  callbacks resolve the same retained contexts.
 - The status callback cannot itself be a trait method (WinHTTP calls a bare
   `extern "system"` fn pointer). Tests therefore synthesize callbacks by invoking the
   crate-internal `dispatch_completion(context, status, status_info, status_info_len)`
-  directly. That entry point needs no captured state. All
-  per-request state is reached through the `context` pointer (the `*mut
-  RequestContext`, §4.2), and all recording/expectation state lives in the
-  `Arc<MockBindings>` that the harness owns through `BindingsFacade`. No state is
-  global. See §7.
+  directly. That entry point needs no captured state. Per-request runtime state
+  is reached through the `context` pointer (the `*mut RequestContext`, §4.2).
+  Recording and expectation state lives in `Arc<MockBindings>`, while the
+  `ContextRegistry` retains and validates callback-context provenance for the
+  same mock lifecycle. No state is global. See §7.
 
 The `Bindings` safety contract has these requirements for production and test
 implementations:
@@ -1425,29 +1429,20 @@ connect deadline and response/body timeout behavior are covered with controlled 
 
 `HttpClientWinHttpExt::builder_winhttp` (design.md §1.1) does not reimplement any
 pipeline wiring; it delegates to `fetch`'s custom-transport entry point, calling
-`fetch::custom::create_builder("winhttp", "winhttp", factory, Isolation::Isolated, deps)`.
+`fetch::custom::create_builder(TelemetryLabels { runtime: "winhttp".into(), transport: "winhttp".into(), io: "winhttp".into() }, factory, Isolation::Isolated, deps)`.
 There is no `new_winhttp`: the timer-capable `Clock`, `OpaqueMemory`, and `Sink` are
 mandatory environment dependencies and have no runtime-neutral defaults. They are passed
 to `WinHttpDeps::builder(clock, memory, sink)`. TLS and WinHTTP-specific user
-configuration default when omitted. The `create_builder` signature this targets is:
-
-```rust,ignore
-pub fn create_builder<F, R, Extras>(
-    runtime: impl Into<Cow<'static, str>>,   // telemetry "fetch.runtime"
-    transport: impl Into<Cow<'static, str>>, // telemetry "fetch.transport"
-    factory: F,                              // Fn(CustomContext<Extras>) -> R
-    isolation: Isolation,
-    deps: impl Into<CustomDeps<Extras>>,
-) -> HttpClientBuilder
-where
-    F: Fn(CustomContext<Extras>) -> R + Send + Sync + 'static,
-    R: RequestHandler + 'static,
-    Extras: ThreadAware + Send + Sync + Clone + 'static;
-```
+configuration default when omitted. The authoritative `create_builder` signature is
+defined in [`fetch::custom::create_builder`](../../fetch/src/custom.rs).
 
 `CustomContext` hands the factory a `HttpBodyBuilder` (carrying the clock and
 read-buffer pool), a `PoolIndex`, the generic `TransportOptions`/`TlsOptions`, the
-`observed::Sink`, and the caller's `Extras`. `fetch_winhttp` ignores `PoolIndex` (per-thread
+`observed::Sink`, and the caller's `Extras`.
+Fetch retains the supplied I/O name for request telemetry and forwards the same value through
+`CustomContext` so WinHTTP uses it for transport telemetry.
+
+`fetch_winhttp` ignores `PoolIndex` (per-thread
 placement comes from `Isolation::Isolated`, §3.2) and ignores `CustomContext::tls` (it
 takes its own `WinHttpTlsConfig` instead; see design.md §1.2). This generic TLS
 configuration is ignored without a runtime warning; the limitation is part of the

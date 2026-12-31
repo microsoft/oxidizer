@@ -4,7 +4,7 @@
 [package]
 name = "multitude_macros_impl"
 description = "Macros for the multitude crate."
-version = "0.16.1"
+version = "0.16.2"
 readme = "README.md"
 keywords = ["oxidizer", "arena", "allocator", "macro", "derive"]
 categories = ["data-structures"]
@@ -41,6 +41,7 @@ quote = { workspace = true }
 syn = { workspace = true, features = ["full", "derive", "printing", "parsing", "extra-traits", "proc-macro", "clone-impls"] }
 
 [dev-dependencies]
+insta = { workspace = true }
 prettyplease = { workspace = true }
 proc-macro2 = { workspace = true, features = ["span-locations"] }
 syn = { workspace = true, features = ["visit"] }

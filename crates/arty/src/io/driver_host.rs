@@ -129,7 +129,6 @@ pub(crate) enum ContextLookup<C, F> {
 // Public I/O access cannot manually install hosts or inspect their primary-driver bookkeeping.
 mod tests {
     use std::cell::Cell;
-    use std::error::Error as _;
 
     use arty_executor::Executor;
     use arty_io_core::{Cycle, Driver, DriverError, DriverOptions};
@@ -305,7 +304,20 @@ mod tests {
 
         let error = RuntimeDriverHost::execute_cycle_current(Duration::ZERO).unwrap_err();
 
-        assert_eq!(error.source().unwrap().to_string(), "cycle failed");
+        // Intentional implementation-detail check: verify the driver cycle cause is not silently dropped.
+        let mut source = Some(&error as &dyn std::error::Error);
+        let mut found = false;
+        while let Some(current) = source {
+            if current
+                .downcast_ref::<DriverError>()
+                .is_some_and(|error| error.to_string().contains("cycle failed"))
+            {
+                found = true;
+                break;
+            }
+            source = current.source();
+        }
+        assert!(found, "driver cycle failure is missing from the error chain");
     }
 
     #[test]

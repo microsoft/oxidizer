@@ -6,7 +6,6 @@
 #![cfg(test)]
 
 mod error {
-    use std::error::Error as _;
     use std::io::{self, ErrorKind};
 
     use cachet_tier::{Error, Result, SizeError, SizeErrorKind};
@@ -118,9 +117,21 @@ mod error {
     #[test]
     fn failed_size_error_from_error() {
         let error = Error::from_message("permanent failure");
-        let len_err: SizeError = error.clone().into();
+        let len_err: SizeError = error.into();
         assert_eq!(SizeErrorKind::Failed, len_err.kind);
-        assert_eq!(error.to_string(), len_err.source().unwrap().to_string());
+        assert!(len_err.to_string().contains("permanent failure"));
+
+        // Intentional implementation-detail check: verify the conversion does not discard the cache error.
+        let mut current = Some(&len_err as &(dyn std::error::Error + 'static));
+        let mut found = false;
+        while let Some(source) = current {
+            if source.downcast_ref::<Error>().is_some() {
+                found = true;
+                break;
+            }
+            current = source.source();
+        }
+        assert!(found, "the converted size error must retain the cache error");
     }
 
     #[test]

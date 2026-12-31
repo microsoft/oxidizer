@@ -70,7 +70,7 @@ The integration restores the previous worker enrichment after every poll.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/observed_arty">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQboGxhF34CnA0bj2MafSLi2JobmntbiengsuUbbMjSRmaEFcthZIKCaG9ic2VydmVkZjAuMzIuMYJtb2JzZXJ2ZWRfYXJ0eWUwLjMuMA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQboGxhF34CnA0bj2MafSLi2JobmntbiengsuUbbMjSRmaEFcthZIKCaG9ic2VydmVkZjAuMzIuMoJtb2JzZXJ2ZWRfYXJ0eWUwLjMuMQ
  [__link0]: https://github.com/microsoft/oxidizer/blob/main/crates/observed_arty/examples/observed_arty_basic.rs
- [__link1]: https://docs.rs/observed_arty/0.3.0/observed_arty/?search=ObservedExt::enable_observed
- [__link2]: https://docs.rs/observed/0.32.1/observed/?search=Sink
+ [__link1]: https://docs.rs/observed_arty/0.3.1/observed_arty/?search=ObservedExt::enable_observed
+ [__link2]: https://docs.rs/observed/0.32.2/observed/?search=Sink

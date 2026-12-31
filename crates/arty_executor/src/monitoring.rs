@@ -12,9 +12,6 @@ use crate::ExecutorShared;
 // Do not reconstruct task state here. seismograph_model owns lifecycle
 // reconstruction.
 
-#[cfg(test)]
-pub(crate) static RECORDER_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 pub(crate) trait MonitoringState: 'static {
     fn poll_recorded_started(&mut self, identity: TaskIdentity, shared: &ExecutorShared, ready_at: Option<EventTimestamp>);
 

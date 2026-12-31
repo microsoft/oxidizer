@@ -65,7 +65,7 @@ pub struct UserAgentOwned(FieldValue);
 /// let field = FieldValue::from_static("curl/8.4.0");
 /// let view: UserAgentView<'_> =
 ///     <UserAgent as SingleValueField>::decode_view(field.as_field_value_ref())?;
-/// assert_eq!(view.as_str()?, "curl/8.4.0");
+/// assert_eq!(view.to_str()?, "curl/8.4.0");
 /// # Ok::<(), http_headers::DecodeError>(())
 /// ```
 pub struct UserAgentView<'a>(FieldValueRef<'a>);
@@ -152,10 +152,10 @@ impl<'a> UserAgentView<'a> {
     ///
     /// let field = FieldValue::from_static("Mozilla/5.0 (X11; Linux x86_64)");
     /// let view = <UserAgent as SingleValueField>::decode_view(field.as_field_value_ref())?;
-    /// assert_eq!(view.as_str()?, "Mozilla/5.0 (X11; Linux x86_64)");
+    /// assert_eq!(view.to_str()?, "Mozilla/5.0 (X11; Linux x86_64)");
     /// # Ok::<(), http_headers::DecodeError>(())
     /// ```
-    pub fn as_str(self) -> Result<&'a str, DecodeError> {
+    pub fn to_str(self) -> Result<&'a str, DecodeError> {
         self.0
             .to_str()
             .map_err(|_invalid| DecodeError::new(&FieldName::UserAgent, DecodeErrorKind::InvalidUtf8))
@@ -221,7 +221,7 @@ mod tests {
     use super::{UserAgent, UserAgentOwned};
     use crate::sink::FieldSink;
     use crate::source::{FieldLines, FieldSource};
-    use crate::{DecodeErrorKind, DecodeMode, Field, FieldName, FieldValue, FieldValueRef, SingleValueField, TestSink};
+    use crate::{DecodeErrorKind, DecodeMode, FieldName, FieldValue, FieldValueRef, SingleValueField, TestSink};
 
     struct RawSource<'a>(FieldValueRef<'a>);
 
@@ -280,7 +280,7 @@ mod tests {
                     assert_eq!(UserAgent::as_field_value(&owned).as_bytes(), wire);
                     assert_eq!(UserAgent::as_field_value(&owned).is_sensitive(), sensitive);
                     if wire.contains(&0xff) {
-                        assert_eq!(direct.as_str().unwrap_err().kind(), DecodeErrorKind::InvalidUtf8);
+                        assert_eq!(direct.to_str().unwrap_err().kind(), DecodeErrorKind::InvalidUtf8);
                     }
                     #[cfg(any(test, feature = "http"))]
                     {
@@ -321,7 +321,7 @@ mod tests {
         UserAgent::insert(&mut table, static_value).expect("table accepts user agent");
         let view = UserAgent::view(&table).expect("valid user agent").expect("present");
         assert_eq!(view.as_bytes(), b"client/1");
-        assert_eq!(view.as_str(), Ok("client/1"));
+        assert_eq!(view.to_str(), Ok("client/1"));
         assert_eq!(
             UserAgent::owned(&table)
                 .expect("valid owned user agent")
@@ -343,7 +343,7 @@ mod tests {
         let obs = FieldValue::try_from(vec![0xff]).expect("obs-text is valid field data");
         let view = <UserAgent as SingleValueField>::decode_view(obs.as_field_value_ref()).expect("nonempty obs-text user agent");
         assert_eq!(
-            view.as_str().expect_err("obs-text is not UTF-8").kind(),
+            view.to_str().expect_err("obs-text is not UTF-8").kind(),
             DecodeErrorKind::InvalidUtf8
         );
         assert!(<UserAgent as SingleValueField>::decode_owned(FieldValue::from_static(" ")).is_err());

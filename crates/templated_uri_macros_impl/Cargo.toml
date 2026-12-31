@@ -35,9 +35,9 @@ quote = { workspace = true }
 syn = { workspace = true }
 
 [dev-dependencies]
-insta = { workspace = true }
 prettyplease = { workspace = true }
 proc-macro2 = { workspace = true, features = ["span-locations"] }
+syn = { workspace = true, features = ["visit"] }
 
 # >>> anvil-managed: anvil-lints
 [lints]

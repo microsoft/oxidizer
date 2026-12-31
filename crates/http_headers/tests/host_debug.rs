@@ -3,8 +3,6 @@
 
 //! Sensitive Host diagnostics redact the complete authority.
 
-#![cfg(feature = "headers-negotiation")]
-
 use std::fmt::{self, Write as _};
 
 use http_headers::headers::{Host, HostKind};
@@ -38,14 +36,14 @@ fn sensitive_authorities_redact_all_owned_and_borrowed_debug_fields() {
             assert_eq!(view.host(), host);
             assert_eq!(view.port(), Some("08443"));
             assert_eq!(view.network_port(), Ok(Some(8443)));
-            assert_eq!(view.as_str().unwrap(), wire);
+            assert_eq!(view.to_str().unwrap(), wire);
             assert_eq!(view.as_field_value().as_bytes(), wire.as_bytes());
             assert!(view.as_field_value().is_sensitive());
         }
         assert_eq!(owned.host().unwrap(), host);
         assert_eq!(owned.port().unwrap(), Some("08443"));
         assert_eq!(owned.network_port(), Ok(Some(8443)));
-        assert_eq!(owned.as_str().unwrap(), wire);
+        assert_eq!(owned.to_str().unwrap(), wire);
         assert_eq!(owned.kind(), borrowed.kind());
         assert_eq!(owned_view.kind(), borrowed.kind());
         assert_eq!(owned.as_field_value().as_bytes(), wire.as_bytes());

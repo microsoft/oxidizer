@@ -139,20 +139,20 @@ Use `--save-baseline` and `--baseline` flags to track regressions over time.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/uniflight">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb_4UF3EWQQjkbkYVYNK5rhqsbJxdEypQl1Y4bWzGNWNVA68hhZIOCbHBlcmZvcm1hYmxlc2UwLjYuMYJsdGhyZWFkX2F3YXJlZjAuMTIuNYJpdW5pZmxpZ2h0ZjAuMTEuMQ
- [__link0]: https://docs.rs/uniflight/0.11.1/uniflight/struct.Merger.html
- [__link1]: https://docs.rs/uniflight/0.11.1/uniflight/?search=Merger::execute
- [__link10]: https://docs.rs/uniflight/0.11.1/uniflight/struct.LeaderPanicked.html
- [__link11]: https://docs.rs/uniflight/0.11.1/uniflight/?search=LeaderPanicked::message
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb_4UF3EWQQjkbkYVYNK5rhqsbJxdEypQl1Y4bWzGNWNVA68hhZIOCbHBlcmZvcm1hYmxlc2UwLjYuMoJsdGhyZWFkX2F3YXJlZjAuMTIuNYJpdW5pZmxpZ2h0ZjAuMTEuMg
+ [__link0]: https://docs.rs/uniflight/0.11.2/uniflight/struct.Merger.html
+ [__link1]: https://docs.rs/uniflight/0.11.2/uniflight/?search=Merger::execute
+ [__link10]: https://docs.rs/uniflight/0.11.2/uniflight/struct.LeaderPanicked.html
+ [__link11]: https://docs.rs/uniflight/0.11.2/uniflight/?search=LeaderPanicked::message
  [__link12]: https://doc.rust-lang.org/stable/std/clone/trait.Clone.html
  [__link13]: https://doc.rust-lang.org/stable/std/?search=hash::Hash
  [__link14]: https://doc.rust-lang.org/stable/std/cmp/trait.Eq.html
- [__link15]: https://docs.rs/uniflight/0.11.1/uniflight/struct.Merger.html
+ [__link15]: https://docs.rs/uniflight/0.11.2/uniflight/struct.Merger.html
  [__link2]: https://doc.rust-lang.org/stable/std/?search=borrow::Borrow
- [__link3]: https://docs.rs/performables/0.6.1/performables/?search=arc::Strategy
- [__link4]: https://docs.rs/performables/0.6.1/performables/?search=arc::PerProcess
- [__link5]: https://docs.rs/performables/0.6.1/performables/?search=arc::PerNuma
- [__link6]: https://docs.rs/performables/0.6.1/performables/?search=arc::PerThread
- [__link7]: https://docs.rs/performables/0.6.1/performables/?search=arc::PerThread
- [__link8]: https://docs.rs/performables/0.6.1/performables/?search=arc::PerNuma
+ [__link3]: https://docs.rs/performables/0.6.2/performables/?search=arc::Strategy
+ [__link4]: https://docs.rs/performables/0.6.2/performables/?search=arc::PerProcess
+ [__link5]: https://docs.rs/performables/0.6.2/performables/?search=arc::PerNuma
+ [__link6]: https://docs.rs/performables/0.6.2/performables/?search=arc::PerThread
+ [__link7]: https://docs.rs/performables/0.6.2/performables/?search=arc::PerThread
+ [__link8]: https://docs.rs/performables/0.6.2/performables/?search=arc::PerNuma
  [__link9]: https://docs.rs/thread_aware/0.12.5/thread_aware/?search=ThreadAware

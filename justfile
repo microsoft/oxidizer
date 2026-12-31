@@ -16,36 +16,111 @@ import '.anvil/anvil.just'
 # Repository-specific utilities outside Cargo Anvil.
 
 # Test feature combinations excluded by all-features and no-default-features runs.
-[arg("package", long, pattern='(?:compressors|fetch)')]
+[arg("package", long, pattern='(?:compressors|coseva|fetch|http_headers|http_headers_simd)')]
 [script("pwsh", "-NoProfile")]
 test-feature-regressions package: anvil-tool-rustc-validate-prereqs
+    #Requires -Version 7.4
+    Set-StrictMode -Version Latest
     $ErrorActionPreference = 'Stop'
-    $testArgs = @('--locked', '--package', '{{ package }}', '--no-default-features')
-    switch ('{{ package }}') {
+    $PSNativeCommandUseErrorActionPreference = $true
+    $runs = switch ('{{ package }}') {
         'compressors' {
-            $testArgs += @('--features', 'deflate', '--test', 'public_api')
-            $requiredTests = @(
-                'raw_deflate_pool_restores_raw_headers_without_the_zlib_feature: test'
+            @(
+                @{
+                    ExtraArgs = @('--features', 'deflate', '--test', 'public_api_raw_deflate')
+                    RequiredTests = @(
+                        'raw_deflate_pool_restores_raw_headers_without_the_zlib_feature: test'
+                    )
+                }
+            )
+        }
+        'coseva' {
+            # Keep the facade's dev-dependencies out of both no_std builds.
+            $toolchainArgs = @({{anvil_stable_toolchain_arg}})
+            if ($toolchainArgs.Count -gt 0) {
+                $env:RUSTUP_TOOLCHAIN = $toolchainArgs[0].Substring(1)
+            }
+            rustup target add thumbv7em-none-eabi | Out-Host
+            cargo check --locked -p coseva --lib --no-default-features --target thumbv7em-none-eabi | Out-Host
+            if ([System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -eq 'X64') {
+                $test = 'no_std_x86_features_match_compile_time_target_features'
+                $isolated = @('test', '--locked', '-p', 'coseva_unsafe', '--no-default-features', '--lib', $test)
+                $listed = cargo @isolated -- --list
+                if (-not ($listed -match "::$test`: test$")) {
+                    throw "required no_std dispatch test is missing: $test"
+                }
+                cargo @isolated | Out-Host
+            }
+            @(
+                @{
+                    ExtraArgs = @('--features', 'serde,index,derive,parallel', '--test', 'coseva_serde', '--test', 'coseva_index')
+                    RequiredTests = @(
+                        'deserializing_format_options_rejects_invalid_invariants: test',
+                        'persisted_multibyte_separator_tails_are_rejected_without_multibyte_feature: test'
+                    )
+                }
             )
         }
         'fetch' {
-            $testArgs += @('--features', 'tokio,native-tls', '--test', 'native_backend_selection', '--test', 'native_tls_options')
-            $requiredTests = @(
-                'native_only_client_has_a_selected_backend: test',
-                'native_only_unpinned_tls_builds_with_explicit_transport_options_and_alpn: test'
+            @(
+                @{
+                    ExtraArgs = @('--features', 'tokio,native-tls', '--test', 'native_backend_selection', '--test', 'native_tls_options')
+                    RequiredTests = @(
+                        'native_only_client_has_a_selected_backend: test',
+                        'native_only_unpinned_tls_builds_with_explicit_transport_options_and_alpn: test'
+                    )
+                },
+                @{
+                    ExtraArgs = @('--features', 'arty,native-tls', '--test', 'fetch_arty_native_tls')
+                    RequiredTests = @(
+                        'arty_native_tls_automatic_backend_builds: test'
+                    )
+                }
+            )
+        }
+        'http_headers' {
+            @(
+                @{
+                    ExtraArgs = @('--features', 'serde', '--test', 'serde_core')
+                    RequiredTests = @(
+                        'core_types_round_trip_through_serde_without_http: test'
+                    )
+                },
+                @{
+                    ExtraArgs = @('--features', 'serde,headers-range', '--test', 'foundational_api', '--test', 'serde_core', '--test', 'feature_boundaries_range', '--test', 'field_lines_iteration', '--test', 'range_invariants')
+                    RequiredTests = @(
+                        'core_types_work_without_any_header_family_features: test',
+                        'core_types_round_trip_through_serde_without_http: test',
+                        'range_family_round_trips_at_runtime: test'
+                    )
+                }
+            )
+        }
+        'http_headers_simd' {
+            @(
+                @{
+                    ExtraArgs = @('--features', 'private-test-util', '--test', 'http_headers_simd_test_util', '--test', 'scanner_boundaries', '--test', 'uri_backend_boundaries')
+                    RequiredTests = @(
+                        'test_util_exports_backend_queries_and_thresholds: test'
+                    )
+                }
             )
         }
     }
-    $tests = & cargo {{ anvil_stable_toolchain_arg }} test @testArgs -- --list
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    $tests | Write-Output
-    foreach ($required in $requiredTests) {
-        if ($tests -notcontains $required) {
-            throw "required feature regression test is missing: $required"
+    foreach ($run in $runs) {
+        $testArgs = @('--locked', '--package', '{{ package }}', '--no-default-features') + $run.ExtraArgs
+        $tests = & cargo {{ anvil_stable_toolchain_arg }} test @testArgs -- --list
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $tests | Write-Output
+        foreach ($required in $run.RequiredTests) {
+            if ($tests -notcontains $required) {
+                throw "required feature regression test is missing: $required"
+            }
         }
+        & cargo {{ anvil_stable_toolchain_arg }} test @testArgs
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
-    & cargo {{ anvil_stable_toolchain_arg }} test @testArgs
-    exit $LASTEXITCODE
+    exit 0
 
 # Apply license boilerplate headers.
 license: anvil-license-headers-validate-prereqs

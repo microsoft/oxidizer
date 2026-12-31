@@ -3,12 +3,18 @@
 
 #![expect(missing_docs, reason = "Test code")]
 
+use fundle_macros_impl_testing::expand_fundle_bundle;
 use syn::{ItemStruct, parse_quote};
 
-mod util;
+// Expansion snapshots intentionally depend on generated implementation details to provide
+// broad coverage at a practical test cost. Generated identifiers and formatting are not
+// public API guarantees.
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn forward_explicit() {
     let item: ItemStruct = parse_quote! {
         #[bundle]
@@ -24,7 +30,10 @@ fn forward_explicit() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn unrelated_attr() {
     let item: ItemStruct = parse_quote! {
         #[bundle]

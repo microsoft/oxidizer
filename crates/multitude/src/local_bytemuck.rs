@@ -79,6 +79,7 @@ impl<'a, A: Allocator + Clone> LocalBytemuckView<'a, A> {
     ///
     /// Panics if the backing allocator fails or if `T` requires alignment of
     /// 32 KiB or greater.
+    #[must_use]
     pub fn alloc<T: Zeroable>(&self) -> Alloc<'a, T> {
         self.arena
             .try_alloc_with::<T, _>(T::zeroed)
@@ -168,6 +169,7 @@ impl<'a, A: Allocator + Clone> LocalBytemuckView<'a, A> {
     /// # Panics
     ///
     /// Panics if the backing allocator fails or if `T` requires alignment of 32 KiB or greater (smart-pointer paths cap alignment at half the chunk alignment).
+    #[must_use]
     pub fn alloc_box<T: Zeroable>(&self) -> LocalBox<T, A> {
         self.arena
             .try_alloc_box_with::<T, _>(T::zeroed)
@@ -212,6 +214,7 @@ impl<'a, A: Allocator + Clone> LocalBytemuckView<'a, A> {
     /// # Panics
     ///
     /// Panics if the backing allocator fails or if `T` requires alignment of 32 KiB or greater.
+    #[must_use]
     pub fn alloc_rc<T: Zeroable>(&self) -> LocalRc<T, A> {
         self.arena
             .try_alloc_rc_with::<T, _>(T::zeroed)

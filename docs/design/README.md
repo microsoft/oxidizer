@@ -146,7 +146,7 @@ directory.
 The handwritten `repository-checks.yml` runs
 `just test-feature-regressions --package PACKAGE` for
 `compressors` with only `deflate` enabled and for `fetch` with only `tokio,native-tls`
-enabled. These package-isolated runs cover raw-deflate pool resets without `zlib`
+or `arty,native-tls` enabled. These package-isolated runs cover raw-deflate pool resets without `zlib`
 and automatic native TLS selection without `rustls`. Neither Anvil's all-features
 run nor its no-default-features run selects these combinations. The recipe checks
 that each required regression test is present before it runs the tests.
@@ -217,6 +217,13 @@ Mutation runs keep watchdogs and stdout/file logging disabled.
 
 The `rallocator`, `seismograph_rallocator`, `http_headers`, and `http_headers_simd`
 crates remain outside mutation-testing scope on every runner architecture.
+The `coseva` crate family (`crates/coseva/**`, `crates/coseva_macros/**`,
+`crates/coseva_macros_impl/**`, `crates/coseva_tests/**`, and
+`crates/coseva_unsafe/**` in `gamma.toml`) is temporarily deferred from
+mutation testing because its size and runtime exceed monorepo CI budgets.
+Once the monorepo splits, restore mutation testing for the `coseva` family by
+validating its checks and replacing the broad package globs in `gamma.toml`
+with narrow, justified suppressions only where needed.
 Shared test fixtures and terminal presentation code retain their file exclusions.
 Ordinary tests, coverage, and runtime-analysis selection remain unchanged.
 Trait exclusions cover diagnostic formatting and redacted output.

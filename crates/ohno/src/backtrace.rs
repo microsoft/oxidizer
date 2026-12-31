@@ -4,6 +4,7 @@
 //! A lightweight, clonable wrapper around [`Backtrace`].
 
 use std::backtrace::{Backtrace as StdBacktrace, BacktraceStatus};
+use std::fmt;
 use std::sync::Arc;
 
 /// A lightweight, clonable wrapper around [`Backtrace`].
@@ -42,13 +43,6 @@ impl Backtrace {
         Self::from_backtrace(bt)
     }
 
-    /// Force capture a new backtrace.
-    #[cfg(test)]
-    pub(crate) fn force_capture() -> Self {
-        let bt = StdBacktrace::force_capture();
-        Self::from_backtrace(bt)
-    }
-
     /// Create a disabled backtrace.
     pub(crate) fn disabled() -> Self {
         Self::Disabled
@@ -73,10 +67,68 @@ impl Backtrace {
     }
 }
 
+/// Writes the captured-backtrace heading and payload only when capture succeeded.
+pub(crate) fn write_captured_backtrace<W: fmt::Write>(
+    output: &mut W,
+    status: &BacktraceStatus,
+    payload: &(impl fmt::Display + ?Sized),
+) -> fmt::Result {
+    if *status != BacktraceStatus::Captured {
+        return Ok(());
+    }
+
+    output.write_str("\n\nBacktrace:\n")?;
+    write!(output, "{payload}")
+}
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
+
+    #[test]
+    fn captured_backtrace_writes_heading_before_forwarding_payload() {
+        struct SyntheticPayload<'a>(&'a Cell<bool>);
+
+        impl fmt::Display for SyntheticPayload<'_> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                self.0.set(true);
+                f.write_str("payload")
+            }
+        }
+
+        let forwarded = Cell::new(false);
+        let mut output = String::new();
+        write_captured_backtrace(&mut output, &BacktraceStatus::Captured, &SyntheticPayload(&forwarded)).unwrap();
+
+        assert!(forwarded.get());
+        assert_eq!(output, "\n\nBacktrace:\npayload");
+    }
+
+    #[test]
+    fn unavailable_backtraces_omit_heading_and_payload() {
+        for status in [BacktraceStatus::Disabled, BacktraceStatus::Unsupported] {
+            let mut output = String::new();
+            write_captured_backtrace(&mut output, &status, &UnformattedPayload).unwrap();
+            assert!(output.is_empty());
+        }
+    }
+
+    #[test]
+    fn captured_backtrace_propagates_sink_failures() {
+        struct FailingSink;
+
+        impl fmt::Write for FailingSink {
+            fn write_str(&mut self, _: &str) -> fmt::Result {
+                Err(fmt::Error)
+            }
+        }
+
+        let result = write_captured_backtrace(&mut FailingSink, &BacktraceStatus::Captured, &"payload");
+        assert_eq!(result, Err(fmt::Error));
+    }
 
     #[test]
     fn status_conversion_keeps_unsupported_distinct_and_captures_only_on_demand() {
@@ -111,23 +163,25 @@ mod tests {
         let bt_disabled = Backtrace::from_backtrace(disabled_bt);
         assert_eq!(bt_disabled.status(), BacktraceStatus::Disabled);
         assert!(matches!(bt_disabled, Backtrace::Disabled));
-
-        let forced = StdBacktrace::force_capture();
-        let status = forced.status();
-        assert_eq!(Backtrace::from_backtrace(forced).status(), status);
     }
 
     #[test]
     fn status_conversion() {
         let bt = Backtrace::Captured(Arc::new(StdBacktrace::disabled()));
         assert_eq!(bt.status(), BacktraceStatus::Disabled);
-        let bt = Backtrace::Captured(Arc::new(StdBacktrace::force_capture()));
-        assert_eq!(bt.status(), BacktraceStatus::Captured);
-
         let bt = Backtrace::Disabled;
         assert_eq!(bt.status(), BacktraceStatus::Disabled);
 
         let bt = Backtrace::Unsupported;
         assert_eq!(bt.status(), BacktraceStatus::Unsupported);
+    }
+
+    /// Ensures unavailable statuses do not invoke the supplied display payload.
+    struct UnformattedPayload;
+
+    impl fmt::Display for UnformattedPayload {
+        fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+            panic!("unavailable backtraces must not format a payload")
+        }
     }
 }

@@ -577,6 +577,29 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn argument_validation_rejects_hard_linked_output_paths() {
+        let directory = tempfile::tempdir().unwrap();
+        let markdown = directory.path().join("report.md");
+        let json = directory.path().join("report.json");
+        std::fs::write(&markdown, b"").unwrap();
+        std::fs::hard_link(&markdown, &json).unwrap();
+
+        assert!(matches!(
+            Arguments::parse_from(
+                [
+                    OsString::from("--export-md"),
+                    markdown.into_os_string(),
+                    OsString::from("--export-json"),
+                    json.into_os_string(),
+                ],
+                None,
+            ),
+            Err(Error::ConflictingOutputOptions)
+        ));
+    }
+
+    #[test]
     fn actual_path_resolution_retains_declared_identity_and_native_errors_without_filesystem_observation() {
         struct Restore(Option<TestResolutionHooks>);
         impl Drop for Restore {
@@ -1407,22 +1430,6 @@ mod tests {
                 format!("invalid worker timeout '{value}'; expected a positive integer followed by ms, s, m, or h")
             );
         }
-    }
-
-    #[test]
-    fn path_aliases_include_lexical_canonical_and_hard_link_aliases() {
-        let root = tempfile::tempdir().unwrap();
-        let report = root.path().join("report.json");
-        std::fs::write(&report, "{}").unwrap();
-
-        assert!(paths_alias(&report, &root.path().join(".").join("report.json")));
-        #[cfg(unix)]
-        {
-            let link = root.path().join("hard-link.json");
-            std::fs::hard_link(&report, &link).unwrap();
-            assert!(paths_alias(&report, &link));
-        }
-        assert!(!paths_alias(&report, &root.path().join("other.json")));
     }
 
     #[test]

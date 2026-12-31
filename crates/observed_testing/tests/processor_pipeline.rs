@@ -14,7 +14,6 @@
 
 use std::cell::Cell;
 use std::ops::ControlFlow;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use observed::metadata::EventDescription;
@@ -220,7 +219,7 @@ fn emitter_clone_shares_processors() {
 
 #[test]
 fn lazy_construction() {
-    static CONSTRUCTION_COUNT: AtomicU32 = AtomicU32::new(0);
+    let construction_count = Cell::new(0_u32);
 
     // All processors reject via is_interested - closure should NOT be called.
     let rejected = MockProcessor::with_filter(|_| false);
@@ -233,14 +232,14 @@ fn lazy_construction() {
         sink,
         ProbeEvent {
             value: {
-                CONSTRUCTION_COUNT.fetch_add(1, Ordering::SeqCst);
+                construction_count.set(construction_count.get() + 1);
                 PublicI64(42)
             },
         }
     );
 
     // it should always be zero, otherwise optimization is broken and has to be fixed.
-    assert_eq!(CONSTRUCTION_COUNT.load(Ordering::SeqCst), 0);
+    assert_eq!(construction_count.get(), 0);
     assert!(rejected.is_empty());
 
     // Multiple interested processors - closure called exactly once, both receive event.
@@ -255,13 +254,13 @@ fn lazy_construction() {
         sink,
         ProbeEvent {
             value: {
-                CONSTRUCTION_COUNT.fetch_add(1, Ordering::SeqCst);
+                construction_count.set(construction_count.get() + 1);
                 PublicI64(42)
             },
         }
     );
 
-    assert_eq!(CONSTRUCTION_COUNT.load(Ordering::SeqCst), 1);
+    assert_eq!(construction_count.get(), 1);
     assert_eq!(processor_a.len(), 1);
     assert_eq!(processor_b.len(), 1);
 }

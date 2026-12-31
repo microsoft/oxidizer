@@ -1,0 +1,9 @@
+---
+source: crates/coseva_macros_impl/tests/coseva_macros_impl_entry_points.rs
+description: "// Copyright (c) Microsoft Corporation.\n// Licensed under the MIT License.\n\n//! `parse_with` already produces the decoded value, so a `default` beside it\n//! would never run; the combination is rejected as a conflict.\n\nuse coseva::encoding::CsvDecode;\n\nfn parse_it(_raw: &[u8]) -> Result<u32, std::convert::Infallible> {\n    Ok(0)\n}\n\n#[derive(CsvDecode)]\nstruct Row {\n    #[csv(default, parse_with = \"parse_it\")]\n    a: u32,\n}\n"
+---
+::core::compile_error! {
+    "`default` conflicts with `parse_with`; `parse_with` already produces the decoded value"
+}
+
+span 10..17 in "    #[csv(default, parse_with = \"parse_it\")]": "default"

@@ -3,7 +3,7 @@
 
 [package]
 name = "seismograph_model"
-version = "0.2.1"
+version = "0.2.2"
 description = "Immutable in-memory models for one Seismograph snapshot."
 readme = "README.md"
 keywords = ["telemetry", "diagnostics", "profiling"]
@@ -54,6 +54,10 @@ criterion = { workspace = true }
 insta.workspace = true
 rallocator = { workspace = true }
 serde_json = { workspace = true, features = ["std"] }
+
+[[test]]
+name = "seismograph_model_integration"
+path = "tests/integration/main.rs"
 
 [[bench]]
 name = "seismograph_model_build"

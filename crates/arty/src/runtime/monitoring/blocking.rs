@@ -208,14 +208,12 @@ mod tests {
         .join()
         .unwrap();
 
-        let encoded = seismograph::snapshot(seismograph::snapshot::SnapshotOptions::new()).unwrap();
+        let bytes = seismograph::snapshot(seismograph::snapshot::SnapshotOptions::default()).unwrap();
         monitoring.finish();
         seismograph::recorder(Configuration::default());
         seismograph::recorder::clear_buffers().unwrap();
-        let decoded = seismograph::snapshot::decode(encoded.as_bytes()).unwrap();
-        let lifecycle: Vec<_> = decoded
-            .events
-            .events
+        let events = seismograph::snapshot::decode(bytes.as_bytes()).unwrap().events.events;
+        let lifecycle: Vec<_> = events
             .iter()
             .filter(|event| event.thread_id == worker_thread && event.runtime().is_some_and(|payload| payload.runtime_id == runtime_id))
             .filter_map(|event| matches!(event.kind, EventKind::WorkerParked | EventKind::WorkerStopped).then_some(event.kind))
@@ -270,12 +268,10 @@ mod tests {
 
         drop(job);
 
-        let encoded = seismograph::snapshot(seismograph::snapshot::SnapshotOptions::new()).unwrap();
-        let decoded = seismograph::snapshot::decode(encoded.as_bytes()).unwrap();
+        let bytes = seismograph::snapshot(seismograph::snapshot::SnapshotOptions::default()).unwrap();
+        let events = seismograph::snapshot::decode(bytes.as_bytes()).unwrap().events.events;
         assert!(
-            decoded
-                .events
-                .events
+            events
                 .into_iter()
                 .any(|event| event.kind == seismograph::recorder::event::EventKind::BlockingTaskCanceled
                     && event.runtime().is_some_and(|payload| payload.subject_id == identity.id().get()))

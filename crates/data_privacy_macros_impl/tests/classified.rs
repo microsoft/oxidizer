@@ -6,7 +6,11 @@
 use data_privacy_macros_impl::classified::classified;
 use insta::assert_snapshot;
 use quote::quote;
-use testing_aids::render_expansion;
+use testing::render_expansion;
+
+// Expansion snapshots intentionally depend on generated implementation details to provide
+// broad coverage at a practical test cost. Generated identifiers and formatting are not
+// public API guarantees.
 
 #[test]
 fn test_classified_impl_empty_args() {
@@ -82,7 +86,10 @@ fn test_classified_impl_too_many_fields() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn test_success() {
     let attr_args = quote! { ExampleTaxonomy::PersonallyIdentifiableInformation };
     let input = quote! {
@@ -96,7 +103,10 @@ fn test_success() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn test_success_named_field() {
     let attr_args = quote! { ExampleTaxonomy::PersonallyIdentifiableInformation };
     let input = quote! {

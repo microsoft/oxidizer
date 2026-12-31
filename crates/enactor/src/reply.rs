@@ -3,8 +3,6 @@
 
 //! Reply handles for ask responses.
 
-use std::fmt;
-
 use performables::sync::channel;
 
 /// Sends one answer back to the caller of an ask.
@@ -35,13 +33,10 @@ use performables::sync::channel;
 ///     }
 /// }
 /// ```
-pub struct Reply<T>(channel::OneshotSender<T>);
-
-/// Prints no value, so the answer type needs no `Debug` impl.
-impl<T> fmt::Debug for Reply<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Reply").finish_non_exhaustive()
-    }
+#[derive(derive_more::Debug)]
+pub struct Reply<T> {
+    #[debug(skip)]
+    sender: channel::OneshotSender<T>,
 }
 
 impl<T> Reply<T> {
@@ -70,8 +65,8 @@ impl<T> Reply<T> {
     /// }
     /// ```
     pub fn channel() -> (Self, channel::OneshotReceiver<T>) {
-        let (tx, rx) = channel::oneshot();
-        (Self(tx), rx)
+        let (sender, receiver) = channel::oneshot();
+        (Self { sender }, receiver)
     }
 
     /// Sends the answer to the caller.
@@ -81,7 +76,28 @@ impl<T> Reply<T> {
     /// Returns the value inside [`performables::Error`] if the caller no longer
     /// waits, for example because its ask timed out. Most handlers ignore this
     /// error.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use enactor::{Actor, Context, Reply};
+    ///
+    /// enum Message {
+    ///     Len(Reply<usize>),
+    /// }
+    ///
+    /// struct Queue(Vec<String>);
+    ///
+    /// impl Actor for Queue {
+    ///     type Message = Message;
+    ///
+    ///     async fn handle(&mut self, Message::Len(reply): Message, _ctx: &mut Context<Message>) {
+    ///         // The caller can stop waiting, so a failed reply is not an error.
+    ///         let _ = reply.send(self.0.len());
+    ///     }
+    /// }
+    /// ```
     pub fn send(self, value: T) -> Result<(), performables::Error<T>> {
-        self.0.send(value)
+        self.sender.send(value)
     }
 }

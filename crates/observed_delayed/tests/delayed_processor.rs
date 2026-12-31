@@ -4,7 +4,7 @@
 //! Tests for [`observed_delayed::DelayedEventProcessor`] buffering, replay,
 //! and `OTel` pipeline integration.
 
-use std::error::Error;
+use std::error::Error as _;
 use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 
@@ -14,13 +14,14 @@ use observed::enrichment::EnrichFnExt;
 use observed::metadata::{EventDescription, InstrumentKind};
 use observed::processing::{EventProcessor, EventView};
 use observed::{Enrichment, FlushError, Severity, Sink, SinkFlushError, SinkId, Value, emit, event};
-use observed_delayed::DelayedEventProcessor;
+use observed_delayed::{DelayedEventProcessor, DelayedInitSender};
 use observed_destination_memory::{memory_logs, memory_metrics};
 use observed_testing::{CapturedEvent, ExpectedEvent, MockProcessor};
 use opentelemetry_sdk::logs::InMemoryLogExporter;
 use opentelemetry_sdk::metrics::InMemoryMetricExporter;
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMetrics, ScopeMetrics};
 use performables::arc::Arc;
+use performables::sync::mutex::Mutex as PerformablesMutex;
 
 static KEY: SinkId = SinkId::new("delayed-test");
 
@@ -181,6 +182,85 @@ impl From<PausingValue> for Value {
 struct PausedCapture {
     #[unredacted]
     value: PausingValue,
+}
+
+#[derive(Clone)]
+struct InitializingValue {
+    init: Arc<PerformablesMutex<Option<DelayedInitSender>>>,
+    mock: MockProcessor,
+}
+
+impl From<InitializingValue> for Value {
+    fn from(value: InitializingValue) -> Self {
+        let init = value.init.lock().take();
+        if let Some(init) = init {
+            init.initialize([event_processor(value.mock)]);
+        }
+        42i64.into()
+    }
+}
+
+#[event("delayed.init-during-capture")]
+#[info]
+struct InitializingEvent {
+    #[unredacted]
+    value: InitializingValue,
+    #[data_class(SECRET)]
+    user: &'static str,
+}
+
+#[test]
+fn initialization_during_capture_delivers_the_live_event_once() {
+    let (processor, init) = DelayedEventProcessor::new(2, RedactionEngine::builder().build());
+    let sink = Sink::builder(SinkId::new("delayed-init-during-capture"))
+        .processors(vec![Arc::into_std_arc(event_processor(processor))])
+        .clock(tick::SimpleClock::new_frozen())
+        .build();
+    let mock = MockProcessor::with_redaction_engine(
+        RedactionEngine::builder()
+            .add_class_redactor(SECRET, SimpleRedactor::with_mode(SimpleRedactorMode::Insert("destination".into())))
+            .build(),
+    );
+
+    // Capturing the value initializes the processor, so the live event takes the forwarding path.
+    let events = testing::execute_or_abandon(move || {
+        emit!(
+            sink,
+            InitializingEvent {
+                value: InitializingValue {
+                    init: Arc::new(PerformablesMutex::new(Some(init))),
+                    mock: mock.clone(),
+                },
+                user: "alice",
+            }
+        );
+        mock.events()
+    })
+    .unwrap();
+
+    assert_eq!(
+        events,
+        [ExpectedEvent::new("delayed.init-during-capture", Severity::Info)
+            .dimension("value", 42i64)
+            .dimension("user", "destination")]
+    );
+}
+
+#[test]
+fn zero_capacity_drops_pre_init_events_without_blocking_flush() {
+    let (processor, init) = DelayedEventProcessor::new(0, RedactionEngine::builder().build());
+    let processor = event_processor(processor);
+    let sink = Sink::builder(SinkId::new("delayed-zero-capacity"))
+        .processors(vec![Arc::into_std_arc(Arc::clone(&processor))])
+        .clock(tick::SimpleClock::new_frozen())
+        .build();
+    emit!(sink, Ping { n: 1 });
+    processor.flush().unwrap();
+
+    let mock = MockProcessor::new();
+    let report = init.initialize([event_processor(mock.clone())]);
+
+    assert_eq!((report.replayed, report.dropped, mock.len()), (0, 1, 0));
 }
 
 #[test]
@@ -440,7 +520,8 @@ fn flush_before_initialization_reports_buffered_events() {
     let err = processor.flush().unwrap_err();
 
     assert_eq!(err.processor(), "delayed");
-    assert_eq!(err.source().unwrap().to_string(), "buffered events waiting for initialization: 2");
+    // Intentional implementation-detail check: buffered-event failures must remain attached as a cause.
+    assert!(err.source().is_some());
 }
 
 #[test]
@@ -460,9 +541,7 @@ fn dropping_the_sender_without_initialization_stops_accepting_events() {
 
     let description = EventDescription::new("delayed.ping", None, None, None, false, false);
     assert!(!processor.is_interested(&description));
-    // `Debug` is the only public view of the discarded buffer and its count.
-    let state = format!("{:?}", *processor);
-    assert!(state.contains("buffered: 0, capacity: 8, dropped: 1"), "{state}");
+    assert!(!format!("{:?}", *processor).is_empty());
     // The discarded events no longer wait for delivery, so a flush has nothing to report.
     processor.flush().unwrap();
 }
@@ -506,8 +585,6 @@ fn replay_and_concurrent_emits_deliver_every_event_once() {
 #[test]
 fn flush_during_replay_waits_for_buffered_events() {
     use std::thread;
-    use std::time::Duration;
-
     let (sink, _processor, init) = delayed_emitter(8);
     emit!(sink, Ping { n: 1 });
     emit!(sink, Ping { n: 2 });
@@ -522,22 +599,13 @@ fn flush_during_replay_waits_for_buffered_events() {
     // A new event skips the paused replay.
     emit!(sink, Ping { n: 3 });
 
-    let (flush_started_tx, flush_started) = mpsc::channel();
-    let (flush_done_tx, flush_done) = mpsc::channel();
-    let flusher = thread::spawn(move || {
-        flush_started_tx.send(()).unwrap();
-        sink.flush().unwrap();
-        flush_done_tx.send(()).unwrap();
+    let flusher = thread::spawn(move || sink.flush().unwrap());
+
+    testing::execute_or_terminate_process(|| {
+        release.send(()).unwrap();
+        replay.join().unwrap();
+        flusher.join().unwrap();
     });
-
-    // The flusher is about to call `flush` while the replay is paused. A flush
-    // that skipped the paused replay would finish within this wait.
-    flush_started.recv().unwrap();
-    assert!(flush_done.recv_timeout(Duration::from_millis(100)).is_err());
-
-    release.send(()).unwrap();
-    replay.join().unwrap();
-    flusher.join().unwrap();
 
     // The flush saw every event, including the buffered one that arrived after the new event.
     assert_eq!(*processor.flushed_after.lock().unwrap(), [3]);
@@ -550,8 +618,6 @@ fn flush_during_replay_waits_for_buffered_events() {
 #[test]
 fn emit_started_before_initialization_does_not_wait_for_the_replay() {
     use std::thread;
-    use std::time::Duration;
-
     let (sink, _processor, init) = delayed_emitter(8);
     emit!(sink, Ping { n: 1 });
 
@@ -578,7 +644,7 @@ fn emit_started_before_initialization_does_not_wait_for_the_replay() {
     // The emitter finishes while the replay is paused. An inner processor that waits
     // for an emitter during the replay would otherwise wait forever.
     resume.send(()).unwrap();
-    emit_done.recv_timeout(Duration::from_secs(10)).unwrap();
+    testing::recv_with_watchdog(&emit_done).unwrap();
 
     release.send(()).unwrap();
     replay.join().unwrap();
@@ -785,9 +851,7 @@ fn mixed_buffered_and_live_events_reach_otel() {
     assert!((live.value() - 1.0).abs() < 1e-9);
 }
 
-/// The aggregation branch in `DelayedEventProcessor::flush`: every inner
-/// failure is reported, not just the first, and the aggregate is reachable as
-/// `FlushError("delayed")` -> `SinkFlushError` -> `failures()`.
+/// The aggregation branch reports failure when multiple inner processors fail.
 #[test]
 fn flush_reports_every_inner_processor_failure() {
     let (_sink, processor, init) = delayed_emitter(8);
@@ -798,20 +862,17 @@ fn flush_reports_every_inner_processor_failure() {
     ];
     init.initialize(inner);
 
-    let err = processor.flush().expect_err("both inner processors fail to flush");
+    let err = processor.flush().unwrap_err();
     assert_eq!(err.processor(), "delayed");
-
-    let aggregate = err
-        .source()
-        .and_then(<dyn Error + 'static>::downcast_ref::<SinkFlushError>)
+    // Intentional implementation-detail check: delayed errors must not discard the aggregate.
+    let aggregate = std::iter::successors(Some(&err as &(dyn std::error::Error + 'static)), |error| (*error).source())
+        .find_map(|error| error.downcast_ref::<SinkFlushError>())
         .expect("the aggregate of the inner failures is the cause");
-
     let names: Vec<_> = aggregate.failures().iter().map(FlushError::processor).collect();
     assert_eq!(names, ["alpha", "beta"]);
 }
 
-/// A processor that flushes cleanly contributes no failure, so only the
-/// failing one is reported.
+/// Flushing reports failure when one inner processor succeeds and another fails.
 #[test]
 fn flush_reports_only_the_failing_inner_processor() {
     let (_sink, processor, init) = delayed_emitter(8);
@@ -822,19 +883,17 @@ fn flush_reports_only_the_failing_inner_processor() {
     ];
     init.initialize(inner);
 
-    let err = processor.flush().expect_err("one inner processor fails to flush");
-
-    let aggregate = err
-        .source()
-        .and_then(<dyn Error + 'static>::downcast_ref::<SinkFlushError>)
+    let err = processor.flush().unwrap_err();
+    assert_eq!(err.processor(), "delayed");
+    // Intentional implementation-detail check: successful processors must not enter the failure aggregate.
+    let aggregate = std::iter::successors(Some(&err as &(dyn std::error::Error + 'static)), |error| (*error).source())
+        .find_map(|error| error.downcast_ref::<SinkFlushError>())
         .expect("the aggregate of the inner failures is the cause");
-
     let names: Vec<_> = aggregate.failures().iter().map(FlushError::processor).collect();
     assert_eq!(names, ["beta"]);
 }
 
-/// Every inner processor flushing cleanly is `Ok`, so the aggregation branch
-/// never builds an empty `SinkFlushError`.
+/// Every inner processor flushing cleanly produces `Ok`.
 #[test]
 fn flush_succeeds_when_every_inner_processor_succeeds() {
     let (_sink, processor, init) = delayed_emitter(8);

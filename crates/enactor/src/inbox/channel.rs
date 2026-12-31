@@ -15,7 +15,7 @@
 use std::num::NonZeroUsize;
 use std::task::{Context as TaskContext, Poll};
 
-use futures::FutureExt;
+use futures::TryFutureExt;
 use performables::sync::channel;
 use performables::sync::channel::{Receiver as PerformablesReceiver, Sender as PerformablesSender};
 
@@ -71,9 +71,7 @@ impl<T> Sender<T> {
     pub(crate) fn send(&self, message: T) -> impl Future<Output = Result<(), SendError<T>>> {
         // Map the send future of `performables` instead of awaiting it in an
         // `async fn`, which would keep another copy of the message.
-        self.0
-            .send_async(message)
-            .map(|result| result.map_err(|error| SendError(error.into_inner())))
+        self.0.send_async(message).map_err(|error| SendError(error.into_inner()))
     }
 
     /// Tries to send a value without waiting for channel capacity.
@@ -100,6 +98,11 @@ impl<T> Sender<T> {
 }
 
 impl<T> Receiver<T> {
+    /// Checks for buffered values without locking the queue or registering a waiter.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// Tries to receive a buffered value without waiting.
     ///
     /// # Errors
@@ -221,7 +224,10 @@ mod tests {
         rx.close();
 
         assert!(tx.is_closed());
-        assert_eq!((rx.try_recv(), rx.try_recv()), (Ok(1), Err(TryRecvKind::Closed)));
+        assert!(!rx.is_empty());
+        assert_eq!(rx.try_recv(), Ok(1));
+        assert!(rx.is_empty());
+        assert_eq!(rx.try_recv(), Err(TryRecvKind::Closed));
     }
 
     #[test]

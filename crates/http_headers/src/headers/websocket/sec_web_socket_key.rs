@@ -238,7 +238,7 @@ impl TryFrom<FieldValue> for SecWebSocketKeyOwned {
 mod tests {
     use super::{SecWebSocketKey, SecWebSocketKeyOwned};
     use crate::sink::{EncodedValues, FieldSink};
-    use crate::{DecodeErrorKind, Field, FieldValue, FieldValueRef, TestSink};
+    use crate::{DecodeErrorKind, FieldValue, FieldValueRef, TestSink};
 
     #[test]
     fn nonce_and_accessors_produce_canonical_base64() {

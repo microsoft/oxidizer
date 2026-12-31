@@ -1,0 +1,9 @@
+---
+source: crates/coseva_macros_impl/tests/coseva_macros_impl_entry_points.rs
+description: "// Copyright (c) Microsoft Corporation.\n// Licensed under the MIT License.\n\n//! `alias` is repeatable, but the same spelling twice is a mistake and is\n//! rejected; distinct aliases (see `crates/coseva_tests/tests/cases/decode_alias.rs`)\n//! still work.\n\nuse coseva::encoding::CsvDecode;\n\n#[derive(CsvDecode)]\nstruct Row {\n    #[csv(alias = \"town\", alias = \"town\")]\n    city: String,\n}\n"
+---
+::core::compile_error! {
+    "duplicate csv alias \"town\""
+}
+
+span 34..40 in "    #[csv(alias = \"town\", alias = \"town\")]": "\"town\""

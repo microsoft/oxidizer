@@ -42,8 +42,8 @@ let options = ClientOptions {
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/fetch_azure">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb2XybXibdNpYbrG-mgnpA7W8bLT5ta1-RWA4boCOuVO_mETlhZIOCamF6dXJlX2NvcmVlMS4xLjCCZWZldGNoZjAuMjMuMYJrZmV0Y2hfYXp1cmVmMC4xMy4x
- [__link0]: https://docs.rs/fetch/0.23.1/fetch/?search=HttpClient
- [__link1]: https://docs.rs/fetch_azure/0.13.1/fetch_azure/?search=HttpClient
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb2XybXibdNpYbrG-mgnpA7W8bLT5ta1-RWA4boCOuVO_mETlhZIOCamF6dXJlX2NvcmVlMS4xLjCCZWZldGNoZjAuMjMuMoJrZmV0Y2hfYXp1cmVmMC4xMy4y
+ [__link0]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpClient
+ [__link1]: https://docs.rs/fetch_azure/0.13.2/fetch_azure/?search=HttpClient
  [__link2]: https://docs.rs/azure_core/1.1.0/azure_core/?search=http::HttpClient
- [__link3]: https://docs.rs/fetch/0.23.1/fetch/?search=HttpClient
+ [__link3]: https://docs.rs/fetch/0.23.2/fetch/?search=HttpClient

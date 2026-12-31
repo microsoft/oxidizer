@@ -5,7 +5,7 @@
 #![doc(html_logo_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/enactor/logo.png")]
 #![doc(html_favicon_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/enactor/favicon.ico")]
 
-//! Typed actors for the [Arty](arty) thread-per-core runtime.
+//! Actors for the [Arty](arty) thread-per-core runtime.
 //!
 //! An actor is a task that owns its state and handles one message at a time.
 //! Other code changes that state only by sending the actor a message, so the
@@ -58,15 +58,13 @@
 //! # Purpose
 //!
 //! Arty runs each task on one worker thread for the whole life of the task.
-//! Enactor runs each actor as one Arty task. This crate adds the parts that a
-//! plain task and a channel do not give you:
+//! Enactor runs each actor as one Arty task, and it adds what a plain task and
+//! a channel do not give you:
 //!
-//! - A typed mailbox with a fixed capacity, so a slow actor slows its senders.
 //! - Request and reply ("ask") without a hand-made reply channel.
 //! - Stop and drain requests that do not wait behind a full mailbox.
 //! - Timers that send messages to their own actor and end with it.
-//! - A report of how each actor started and ended, which a supervisor actor
-//!   can receive.
+//! - Events that tell a supervisor actor when an actor starts and how it ends.
 //!
 //! # Overview
 //!
@@ -76,8 +74,9 @@
 //! - [`ActorSystem`] spawns actors onto Arty workers.
 //! - [`ActorRef`] sends messages and stop or drain requests to one actor.
 //!   Clones of a handle share the same mailbox.
-//! - [`SpawnedActor`] is the handle that a builder spawn returns. It also
-//!   knows the worker thread of the actor and can wait for the actor to end.
+//! - [`SpawnedActor`] is the handle that a spawn through a builder returns.
+//!   It has the same send methods as [`ActorRef`]. It also knows which worker
+//!   thread runs the actor, and it can wait for the actor to end.
 //! - [`ActorBuilder`] sets the worker thread, the mailbox capacity, an extra
 //!   message stream, or a supervisor before a spawn.
 //! - [`Context`] gives a handler its own handle, its [`ActorId`], the actor
@@ -91,8 +90,8 @@
 //! ## Errors
 //!
 //! - [`TellError`]: the mailbox is closed, so the actor did not get the message.
-//! - [`TryTellError`]: a send that does not wait found the mailbox full or
-//!   closed. It gives the message back.
+//! - [`TryTellError`]: `try_tell` found the mailbox full or closed. The
+//!   error gives the message back.
 //! - [`AskError`]: an ask failed. Its methods tell you why.
 //! - [`CompletionTimeoutError`]: the actor did not end before a deadline.
 //!
@@ -114,7 +113,7 @@
 //!
 //! One deadline covers the wait for mailbox space and the wait for the answer.
 //! A timeout does not cancel a request that the mailbox already took, so the
-//! actor can still handle it. If it does, [`Reply::send`] returns the answer
+//! actor can still handle it. In that case, [`Reply::send`] returns the answer
 //! in its error.
 //!
 //! # Mailbox and control queue
@@ -143,59 +142,61 @@
 //!
 //! [`Context::start_timer`] sends the actor a message once, after a delay.
 //! [`Context::start_interval`] sends the actor a new message every period.
-//! Each period starts when the actor next waits for a message after it gets
-//! the previous timer message. A slow handler therefore delays the next timer
-//! message, and timer messages do not pile up. The clock of the Arty runtime
-//! measures the time. A delay or a period of less than 1 millisecond counts as
-//! 1 millisecond.
+//! Each period starts when the actor finishes the handler for the previous
+//! timer message and waits for its next message. So a slow handler delays the
+//! next timer message, and timer messages do not pile up. Timers use the clock
+//! of the Arty runtime. A delay or a period of less than 1 millisecond counts
+//! as 1 millisecond.
 //!
-//! A timer message does not use mailbox space. The actor gets it after stop
-//! and drain requests and before mailbox messages. After a timer message, a
-//! mailbox message that waits goes first, so timers cannot keep the mailbox
-//! waiting. After a stop or drain
-//! request, timers give no more messages. Every timer ends when its actor ends.
-//! To end a timer earlier, call [`TimerHandle::cancel`].
+//! A timer message does not use mailbox space. The actor gets timer messages
+//! after stop and drain requests and before mailbox messages. After each timer
+//! message, a waiting mailbox message goes next, so timers cannot hold up the
+//! mailbox. Once the actor gets a stop or drain request, its timers send no
+//! more messages. Every timer ends when its actor ends. To end a timer
+//! earlier, call [`TimerHandle::cancel`].
 //!
 //! # Worker threads
 //!
-//! [`ActorSystem::spawn`] runs the actor on the worker that the system is bound
-//! to: the worker of the task context that it came from. [`ActorSystem::bind`]
-//! binds a system to the worker of another task.
-//! [`ActorBuilder::thread`] puts an actor on another worker of the same Arty
-//! runtime. Pass it the [`SpawnedActor::thread`] of another actor, so the two
-//! can trade messages without a cross-thread wake-up, or a worker from Arty's
-//! [`RuntimeControl::workers`](arty::runtime::RuntimeControl::workers) to
-//! spread actors over the workers.
-//! After you call [`ActorBuilder::thread`], use `spawn_with` to create the
-//! actor on its worker. The builder no longer has a `spawn` method, even if
-//! you select the worker that the system is bound to.
+//! Each actor system is bound to one worker, the worker of the task context
+//! that you create it with. [`ActorSystem::spawn`] runs the actor on that
+//! worker. [`ActorSystem::bind`] returns a system with the same settings,
+//! bound to the worker of another task.
+//!
+//! To put an actor on another worker of the same Arty runtime, call
+//! [`ActorBuilder::thread`]. Pass it the [`SpawnedActor::thread`] of another
+//! actor to put the two actors on one worker, so that they trade messages
+//! without a cross-thread wake-up. To spread actors over the workers, pass a
+//! worker from Arty's
+//! [`RuntimeControl::workers`](arty::runtime::RuntimeControl::workers)
+//! instead.
+//!
+//! After [`ActorBuilder::thread`], the builder has `spawn_with` but no `spawn`
+//! method, even if you pick the worker that the system is bound to.
 //!
 //! In a handler, call `ctx.system().spawn(child)` to run a child actor on the
 //! same worker as its parent. See [`Context::system`].
 //!
-//! Arty records the source location of each `spawn` or `spawn_with` call for
-//! the actor task, including calls through a builder or to another worker.
-//! The debug output of [`TaskSpawn`](arty::runtime::hook::TaskSpawn) shows the
-//! spawn call site, not an internal Enactor line.
-//! Wrappers around these methods must use `#[track_caller]` to preserve their caller's location.
+//! # Create the actor on its worker
 //!
-//! [`ActorSystem::spawn`] moves the actor value to its worker as it is, so the
-//! actor must be `Send`. Arty does not relocate the actor. Enactor relocates
-//! only its own context. To create the actor on its worker, use
-//! [`ActorSystem::spawn_with`] or [`ActorBuilder::spawn_with`]. They take data
-//! and a plain function, `make`. Inside the actor task, on the worker of the
-//! actor, `make` creates the actor from the data. The actor need not be
-//! `Send`. Use them for state that cannot move between threads, such as an
+//! [`ActorSystem::spawn`] moves a ready actor to the worker that the system
+//! is bound to. The actor must be `Send`. Arty does not relocate the actor
+//! or change which worker its resources belong to.
+//!
+//! To create the actor on its worker instead, use [`ActorSystem::spawn_with`]
+//! or [`ActorBuilder::spawn_with`]. Both take `data` and a function, `make`.
+//! Because `make` builds the actor inside its task, the actor need not be `Send`.
+//! Use `spawn_with` for state that cannot move between threads, such as an
 //! `Rc`, or for state that belongs to one worker, such as Arty I/O.
 //!
-//! When the actor goes to another worker, Arty relocates the data to that
-//! worker before `make` runs. Arty does the same with the data of
-//! [`Scheduler::spawn_at`](arty::task::Scheduler::spawn_at). `make` is a
-//! function, not a closure, so it cannot capture state. A closure could
-//! capture state that Arty does not relocate. With data and a function,
-//! everything that reaches the other worker is in the data, and Arty
-//! relocates it. To reach the state of the worker in `make`, put a clone of
-//! the Arty task context or of an [`ActorSystem`] in the data:
+//! If you choose a different worker, Enactor uses
+//! [`Scheduler::spawn_at`](arty::task::Scheduler::spawn_at). On the new worker,
+//! Arty calls [`ThreadAware::relocate`](https://docs.rs/thread_aware/latest/thread_aware/trait.ThreadAware.html#tymethod.relocate)
+//! on `data` before `make` runs. Each type decides what to change. On the
+//! worker that the system is bound to, Arty skips relocation.
+//!
+//! `make` is a function pointer, so it cannot capture values from the caller.
+//! Pass a clone of the Arty task context or an [`ActorSystem`] in `data`
+//! to use it on the actor's worker:
 //!
 //! ```
 //! use arty::task::Context as TaskContext;
@@ -225,7 +226,7 @@
 //!         .workers()
 //!         .last()
 //!         .expect("an Arty runtime has at least one worker");
-//!     // Arty relocates the task context to `worker`, and `make` runs there.
+//!     // If `worker` differs from the current worker, Arty relocates `cx` first.
 //!     let client = ActorSystem::new(&cx)
 //!         .builder()
 //!         .thread(worker)
@@ -234,6 +235,9 @@
 //!     Ok(())
 //! }
 //! ```
+//!
+//! You can also pass an [`ActorRef`] in `data`. Its channels work from any
+//! thread, so relocation leaves the handle unchanged.
 //!
 //! # Lifecycle and supervision
 //!
@@ -257,48 +261,83 @@
 //! [`SpawnedActor::exit`].
 //!
 //! [`ActorSystem::monitor`] sends the [`ActorExit`] of one actor to another
-//! actor as a message. A supervisor actor uses it to start a new actor after a
-//! panic.
-//! The monitor task records the source location of the `monitor` call.
+//! actor as a message. A supervisor actor can use it to start a new actor
+//! after a panic.
 //!
 //! [`ActorBuilder::supervisor`] sets a supervisor before the spawn. The new
-//! actor then sends it an [`ActorEvent`] when it starts and when it ends.
-//! `Started` comes after `on_start` and before the first message. `Ended`
-//! carries the same [`ActorExit`] that `monitor` sends. Use `monitor` for an
-//! actor that already runs, and `supervisor` to also learn when an actor
-//! starts. The task that sends `Ended` records the source location of the
-//! spawn call.
+//! actor then sends the supervisor an [`ActorEvent`] when it starts and when
+//! it ends. `Started` comes after `on_start` and before the first message.
+//! `Ended` carries the same [`ActorExit`] that `monitor` sends. Use `monitor`
+//! for an actor that already runs, and `supervisor` to also learn when an
+//! actor starts.
 //!
-//! # Waits that never end
+//! # Avoid deadlocks
 //!
-//! An actor handles one message at a time, and it reads stop and drain requests
-//! only between two messages. A handler that waits for work that only its own
-//! actor can do therefore waits forever, and a stop does not end the wait. These
-//! handlers never finish:
+//! A deadlock is a wait that can never end. An actor handles one message at a
+//! time, and it reads stop and drain requests only between messages. So if a
+//! handler waits for work that only its own actor can do, the handler never
+//! finishes. A stop request cannot end that wait either. These handlers
+//! deadlock:
 //!
 //! - A handler that asks its own actor through [`Context::actor_ref`].
 //! - A handler that tells its own actor while its own mailbox is full.
-//! - Two handlers of two actors that tell each other while both mailboxes are
+//! - The handlers of two actors that tell each other while both mailboxes are
 //!   full.
 //! - A handler that spawns an actor with its own actor as supervisor, then
 //!   waits for the new actor while its own mailbox is full. The new actor
-//!   handles no message before its `Started` event finds mailbox space.
+//!   handles no message until its `Started` event finds space in that mailbox.
 //!
-//! To send to your own actor, use [`ActorRef::try_tell`], or a timer from
-//! [`Context::start_timer`], which needs no mailbox space. Between two actors
-//! that send to each other, let at least one of them use `try_tell`.
+//! To send a message to your own actor, use [`ActorRef::try_tell`], or a timer
+//! from [`Context::start_timer`], which needs no mailbox space. If two actors
+//! send to each other, let at least one of them use `try_tell`.
+//!
+//! # Spawn locations in debug output
+//!
+//! For each actor task, Arty records the source location of the `spawn` or
+//! `spawn_with` call, including calls through a builder or to another worker.
+//! So the debug output of [`TaskSpawn`](arty::runtime::hook::TaskSpawn) shows
+//! your call site, not a line inside Enactor. The task that
+//! [`ActorSystem::monitor`] starts records the location of the `monitor` call.
+//! The task that sends `Ended` to a supervisor records the location of the
+//! spawn call. Wrappers around these methods must use `#[track_caller]` to
+//! keep the location of their caller.
+//!
+//! # Performance
+//!
+//! - Each actor runs as one Arty task. If two actors often exchange messages,
+//!   use [`ActorBuilder::thread`] to put them on the same worker. This avoids
+//!   waking a different worker to run the receiver.
+//! - `ask` makes one allocation for its one-shot reply channel. `tell` skips
+//!   that allocation. Either can cause the message queue to grow.
+//! - The queue starts without a buffer. It allocates space as messages arrive
+//!   and keeps that space when it empties. The capacity limits the number of
+//!   queued messages. Each sender waiting for space still holds its message.
+//! - Timers run in the actor task. Timer messages use no mailbox space.
+//! - [`ActorSystem::monitor`] starts one task for each call, and
+//!   [`ActorBuilder::supervisor`] starts one task for each supervised actor.
+//!   Each of these tasks waits for the actor to end, then sends one message.
+//! - [`ActorRef::try_tell`] does not wait for mailbox space. If the mailbox
+//!   is full, [`ActorRef::tell`] waits for space.
+//!
+//! The `enactor_overhead` benchmark compares `actor` with `plain_task`, an
+//! Arty task that uses the same channels. Both cases send one request before
+//! timing starts and wait for each reply before sending the next request.
+//! The difference estimates the cost that Enactor adds to one round trip.
+//! A separate case, `bounded_ask_timeout`, adds a deadline to each request.
+//! Run all three with `cargo bench -p enactor --bench enactor_overhead`.
 //!
 //! # Testing
 //!
 //! Run actor tests with `#[arty::test]`, which gives the test an Arty task
 //! context for [`ActorSystem::new`]. Methods that take a deadline also take a
-//! [`Clock`](tick::Clock). In tests, pass a clock from the
+//! [`Clock`](tick::Clock). In tests, get that clock from a `tick`
 //! [`ClockControl`](https://docs.rs/tick/latest/tick/struct.ClockControl.html)
-//! type of `tick` (feature `test-util`) to move time forward without a real wait.
+//! (feature `test-util`), and move time forward without a real wait.
 //!
-//! Timers use the clock of the Arty runtime. If an `#[arty::test]` function
-//! takes a `ClockControl` as its second parameter, the Arty runtime uses that
-//! clock, and the test moves timers forward with `ClockControl::advance`.
+//! Timers use the clock of the Arty runtime instead. If an `#[arty::test]`
+//! function takes a `ClockControl` as its second parameter, the Arty runtime
+//! uses that clock, and the test moves timers forward with
+//! `ClockControl::advance`.
 //!
 //! # Examples
 //!
@@ -310,6 +349,17 @@
 //!   uses a router actor that sends each request to the next of two worker actors.
 //! - [`enactor_supervisor`](https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_supervisor.rs)
 //!   starts a new worker actor after the old one panics.
+//!
+//! # Further reading
+//!
+//! - The [design notes](https://github.com/microsoft/oxidizer/blob/main/crates/enactor/docs/design.md)
+//!   explain why stop requests skip the message queue and why timers run
+//!   inside the actor.
+//! - The [comparison](https://github.com/microsoft/oxidizer/blob/main/crates/enactor/docs/comparison.md)
+//!   compares Enactor with actix, kameo, ractor, and compio-actor.
+//! - The [implementation guide](https://github.com/microsoft/oxidizer/blob/main/crates/enactor/docs/implementation.md)
+//!   is for maintainers. It names the internal choices that keep the
+//!   guarantees on this page.
 
 extern crate self as enactor;
 

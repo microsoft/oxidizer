@@ -60,12 +60,12 @@ See [`arc`][__link4] and [`sync`][__link5] for the available types and their ful
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/performables">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbLfLPIewTWIUb61o9xiQBuVkb0PjYbeMGhPcbcNty4ZJrGT9hZIKCbHBlcmZvcm1hYmxlc2UwLjYuMYJxdGhyZWFkX2F3YXJlX2NvcmVlMC4xLjY
- [__link0]: https://docs.rs/performables/0.6.1/performables/?search=arc::Arc
- [__link1]: https://docs.rs/performables/0.6.1/performables/?search=arc::PerThread
- [__link2]: https://docs.rs/performables/0.6.1/performables/?search=arc::PerNuma
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbLfLPIewTWIUb61o9xiQBuVkb0PjYbeMGhPcbcNty4ZJrGT9hZIKCbHBlcmZvcm1hYmxlc2UwLjYuMoJxdGhyZWFkX2F3YXJlX2NvcmVlMC4xLjY
+ [__link0]: https://docs.rs/performables/0.6.2/performables/?search=arc::Arc
+ [__link1]: https://docs.rs/performables/0.6.2/performables/?search=arc::PerThread
+ [__link2]: https://docs.rs/performables/0.6.2/performables/?search=arc::PerNuma
  [__link3]: https://docs.rs/thread_aware_core/0.1.6/thread_aware_core/?search=ThreadAware
- [__link4]: https://docs.rs/performables/0.6.1/performables/arc/index.html
- [__link5]: https://docs.rs/performables/0.6.1/performables/sync/index.html
- [__link6]: https://docs.rs/performables/0.6.1/performables/?search=sync::channel::Sender
- [__link7]: https://docs.rs/performables/0.6.1/performables/?search=sync::channel::Receiver
+ [__link4]: https://docs.rs/performables/0.6.2/performables/arc/index.html
+ [__link5]: https://docs.rs/performables/0.6.2/performables/sync/index.html
+ [__link6]: https://docs.rs/performables/0.6.2/performables/?search=sync::channel::Sender
+ [__link7]: https://docs.rs/performables/0.6.2/performables/?search=sync::channel::Receiver

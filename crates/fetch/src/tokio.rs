@@ -1,19 +1,18 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Tokio-runtime entry points for [`HttpClient`].
+//! Runs [`HttpClient`] operations on the Tokio runtime.
 //!
-//! [`TokioDeps`][crate::tokio::TokioDeps] contains runtime dependencies.
-//! [`TokioTransportOptions`][crate::tokio::TokioTransportOptions] contains transport-specific
-//! options. The factory methods create clients that use Tokio and [`fetch_hyper`].
+//! Create [`TokioDeps`](crate::tokio::TokioDeps) with application-owned resources, then pass them to a Tokio builder.
+//! [`TokioTransportOptions`](crate::tokio::TokioTransportOptions) configures the transport's TCP sockets. Shared pipeline and transport
+//! settings remain on [`HttpClientBuilder`].
 //!
-//! These APIs require the `tokio` feature and at least one TLS backend: `rustls` or `native-tls`.
+//! Enable the `tokio` feature and at least one TLS backend: `rustls` or `native-tls`.
 
 use anyspawn::Spawner;
 use bytesbuf::mem::{GlobalPool, OpaqueMemory};
 use fetch_hyper::HyperTransportBuilder;
-use fetch_options::{SocketOptions, TransportOptions};
-use fetch_tls::{TlsBackend, TlsBackendBuilder};
+use fetch_options::SocketOptions;
 use http::uri::Scheme;
 use http_extensions::{HttpError, Result};
 #[cfg(not(test))]
@@ -24,27 +23,30 @@ use seatbelt::RecoveryInfo;
 use templated_uri::BaseUri;
 use thread_aware::ThreadAware;
 use tick::Clock;
-use tower_service::Service as _;
+use tower_service::Service;
 
-use crate::custom::{CustomContext, CustomDeps, Isolation};
+use crate::custom::{CustomContext, CustomDeps, Isolation, TelemetryLabels};
 use crate::error_labels::LABEL_SCHEME_NOT_ALLOWED;
 use crate::handlers::TransportHandler;
-use crate::tls::TlsOptions;
 use crate::{HttpClient, HttpClientBuilder};
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))] // Test-only connector recorder and forwarding traits.
-#[path = "tokio_connector_calls.rs"]
 mod connector_calls;
 #[cfg(test)]
 use connector_calls::HttpConnector;
 
 /// Dependencies for HTTP operations on Tokio.
 ///
-/// It contains the clock, the memory provider and the `observed` sink.
+/// Production services should use [`new`](Self::new) with application-owned resources, then pass
+/// these dependencies to a Tokio client builder.
 ///
-/// Set `memory` to select the provider for HTTP body allocations.
-/// Cloning dependencies clones that provider, and relocation forwards to it.
+/// Clones retain the same resource handles. Relocation notifies the memory provider on the
+/// destination execution context. The provider decides whether clones share state or use
+/// destination-local resources.
+///
+/// [`with_clock`](Self::with_clock) and `Default` are convenience paths for examples and demos.
+/// They select an instance-local `GlobalPool`; `Default` also creates a Tokio clock and a no-op sink.
 #[derive(Debug, Clone, ThreadAware)]
 #[fundle::deps]
 pub struct TokioDeps {
@@ -57,7 +59,7 @@ pub struct TokioDeps {
 }
 
 impl TokioDeps {
-    /// Creates dependencies with an application-owned clock, memory provider and sink.
+    /// Creates dependencies with application-owned resources.
     #[must_use]
     pub fn new(clock: &Clock, memory: impl Into<OpaqueMemory>, sink: Sink) -> Self {
         Self {
@@ -67,26 +69,30 @@ impl TokioDeps {
         }
     }
 
-    /// Creates demo dependencies with the given clock and sink and a new global pool.
+    /// Creates example and demo dependencies with an instance-local memory pool.
     ///
-    /// Production services should use [`new`][Self::new] with an application-owned provider.
+    /// Production services should use [`new`](Self::new) with an application-owned memory provider.
     #[must_use]
     pub fn with_clock(clock: &Clock, sink: Sink) -> Self {
         Self::new(clock, GlobalPool::new(), sink)
     }
 }
 
-/// Creates demo dependencies with a Tokio clock, a new global pool and no telemetry sink.
+/// Creates example and demo dependencies with instance-local resources.
+///
+/// This convenience implementation creates a Tokio clock, an instance-local `GlobalPool`, and the
+/// no-op `Sink::noop()` telemetry sink. Production services should use [`TokioDeps::new`] with
+/// application-owned resources.
 impl Default for TokioDeps {
     fn default() -> Self {
         Self::with_clock(&Clock::new_tokio(), Sink::noop())
     }
 }
 
-/// Options specific to the Tokio transport.
+/// Configures the bundled Tokio transport.
 ///
-/// These options control the `TCP` sockets that the bundled transport opens. They are separate
-/// from [`TransportOptions`] because a transport that does not own sockets cannot apply them.
+/// The transport applies these options when it opens outbound TCP sockets. Shared pipeline and
+/// transport settings remain on [`HttpClientBuilder`].
 ///
 /// Pass an instance to [`HttpClient::builder_tokio_with_options`] to apply it.
 ///
@@ -105,7 +111,7 @@ impl Default for TokioDeps {
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct TokioTransportOptions {
-    /// Socket options for each outbound `TCP` connection.
+    /// Controls each outbound TCP connection.
     pub socket: SocketOptions,
 }
 
@@ -129,25 +135,24 @@ impl TokioTransportOptions {
 }
 
 impl HttpClient {
-    /// Creates an HTTP client builder for Tokio.
+    /// Creates a Tokio client builder with default transport options.
     ///
-    /// This method uses the default transport-specific options. Use
-    /// [`builder_tokio_with_options`][Self::builder_tokio_with_options] to pass
-    /// [`TokioTransportOptions`].
-    ///
-    /// Available only when compiled with the `tokio` feature and a TLS backend
-    /// (`rustls` and/or `native-tls`).
+    /// Use [`builder_tokio_with_options`](Self::builder_tokio_with_options) to configure the
+    /// transport's TCP sockets. Production services should supply application-owned dependencies.
     pub fn builder_tokio(deps: impl Into<TokioDeps>) -> HttpClientBuilder {
         Self::builder_tokio_with_options(deps, TokioTransportOptions::default())
     }
 
-    /// Creates an HTTP client builder for Tokio with transport-specific options.
+    /// Creates a Tokio client builder with transport-specific options.
     ///
-    /// `options` contains settings that only this transport can apply. Shared settings remain on
-    /// [`HttpClientBuilder`].
+    /// Shared pipeline and transport settings remain on [`HttpClientBuilder`]. Production services
+    /// should supply application-owned dependencies.
     ///
-    /// Available only when compiled with the `tokio` feature and a TLS backend
-    /// (`rustls` and/or `native-tls`).
+    /// # Panics
+    ///
+    /// [`HttpClientBuilder::build`] panics if TLS setup fails. Constructing a builder with
+    /// caller-supplied dependencies does not require an active Tokio runtime. Requests require a
+    /// suitable Tokio runtime with I/O enabled at execution time.
     ///
     /// # Examples
     ///
@@ -156,14 +161,11 @@ impl HttpClient {
     /// # use fetch::options::SocketOptions;
     /// # use fetch::tokio::{TokioDeps, TokioTransportOptions};
     /// # use observed::Sink;
-    /// # fn build() -> fetch::HttpClientBuilder {
+    /// # use tick::Clock;
+    /// # fn build(clock: Clock) -> fetch::HttpClientBuilder {
     /// // An application passes its own sink. `Sink::noop()` drops every event.
     /// HttpClient::builder_tokio_with_options(
-    ///     TokioDeps::new(
-    ///         &tick::Clock::new_tokio(),
-    ///         bytesbuf::mem::GlobalPool::new(),
-    ///         Sink::noop(),
-    ///     ),
+    ///     TokioDeps::new(&clock, bytesbuf::mem::GlobalPool::new(), Sink::noop()),
     ///     TokioTransportOptions::default().socket(SocketOptions::default().no_delay(true)),
     /// )
     /// # }
@@ -174,18 +176,17 @@ impl HttpClient {
         })
     }
 
-    /// Creates an HTTP client for Tokio.
+    /// Creates a Tokio client with default transport and pipeline settings.
     ///
-    /// This method creates demo dependencies with the default transport and pipeline configuration.
-    /// Production services should use [`builder_tokio`][Self::builder_tokio] with application-owned
-    /// memory and sink dependencies.
-    ///
-    /// Available only when compiled with the `tokio` feature and a TLS backend
-    /// (`rustls` and/or `native-tls`).
+    /// This convenience constructor is for examples and demos. It selects a Tokio clock, an
+    /// instance-local `GlobalPool`, and the no-op `Sink::noop()` telemetry sink. Production services
+    /// should use [`HttpClient::builder_tokio`] or [`HttpClient::builder_tokio_with_options`] with
+    /// [`TokioDeps::new`] and application-owned resources.
     ///
     /// # Panics
     ///
-    /// Panics if called outside of a Tokio runtime context.
+    /// Panics if TLS setup fails or if no active Tokio runtime is available for the default
+    /// [`TokioDeps`] clock task.
     #[must_use]
     pub fn new_tokio() -> Self {
         Self::builder_tokio(TokioDeps::default()).build()
@@ -210,8 +211,11 @@ fn create_tokio_builder(
     let sink = deps.sink.clone();
 
     HttpClient::builder_custom_internal(
-        crate::constants::TOKIO_RUNTIME_NAME,
-        crate::constants::HYPER_TRANSPORT_NAME,
+        TelemetryLabels {
+            runtime: crate::constants::TOKIO_RUNTIME_NAME.into(),
+            transport: crate::constants::HYPER_TRANSPORT_NAME.into(),
+            io: crate::constants::TOKIO_IO_NAME.into(),
+        },
         factory,
         Isolation::Shared,
         CustomDeps {
@@ -264,32 +268,39 @@ impl layered::Service<BaseUri> for TokioConnector {
     type Out = Result<TokioIo<::tokio::net::TcpStream>>;
 
     async fn execute(&self, input: BaseUri) -> Self::Out {
-        // RequestFilter::HttpAndHttps admits any scheme. Because enforce_http(false) disables the
-        // hyper guard, this guard rejects FTP before dialing.
-        let scheme = input.origin().scheme();
-        if scheme != &Scheme::HTTP && scheme != &Scheme::HTTPS {
-            return Err(HttpError::other(
-                format!("the connector supports only http and https, not '{scheme}'"),
-                RecoveryInfo::never(),
-                LABEL_SCHEME_NOT_ALLOWED,
-            ));
-        }
-
-        // Resolve the port through templated_uri instead of the hyper scheme defaults.
-        // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "the preceding scheme guard permits only http and https, which both have a default effective port")]
-        let port = input.try_effective_port()?;
-        let uri = http::Uri::from(input.with_port(port));
-
         // HttpConnector needs &mut self. Its clone shares configuration and has no resolver state.
         let mut connector = self.connector.clone();
-
-        // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "the concrete HttpConnector uses GaiResolver whose poll_ready always returns Ready(Ok(())); no readiness error can propagate")]
-        std::future::poll_fn(|cx| connector.poll_ready(cx))
-            .await
-            .map_err(map_connect_error)?;
-
-        connector.call(uri).await.map_err(map_connect_error)
+        execute_with_connector(&mut connector, input).await
     }
+}
+
+/// Applies the Tokio connector's URI policy and forwards the connection operation.
+async fn execute_with_connector<C>(connector: &mut C, input: BaseUri) -> Result<C::Response>
+where
+    C: Service<http::Uri>,
+    C::Error: std::error::Error + Send + Sync + 'static,
+{
+    // RequestFilter::HttpAndHttps admits any scheme. Because enforce_http(false) disables the
+    // hyper guard, this guard rejects every other scheme before dialing.
+    let scheme = input.origin().scheme();
+    if scheme != &Scheme::HTTP && scheme != &Scheme::HTTPS {
+        return Err(HttpError::other(
+            format!("the connector supports only http and https, not '{scheme}'"),
+            RecoveryInfo::never(),
+            LABEL_SCHEME_NOT_ALLOWED,
+        ));
+    }
+
+    // Resolve the port through templated_uri instead of the hyper scheme defaults.
+    // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "the preceding scheme guard permits only http and https, which both have a default effective port")]
+    let port = input.try_effective_port()?;
+    let uri = http::Uri::from(input.with_port(port));
+
+    std::future::poll_fn(|cx| connector.poll_ready(cx))
+        .await
+        .map_err(map_connect_error)?;
+
+    connector.call(uri).await.map_err(map_connect_error)
 }
 
 /// Widens a socket buffer size for hyper's `usize`-typed setters.
@@ -330,76 +341,54 @@ fn io_error_kind(mut error: &(dyn std::error::Error + 'static)) -> std::io::Erro
 }
 
 fn build_tokio_handler(cx: CustomContext<TokioDeps>, options: &TokioTransportOptions) -> fetch_hyper::HyperTransport {
-    let tls_backend = build_tls_backend(&cx.options, cx.tls);
+    let tls_backend = crate::tls::build_tls_backend(&cx.options, cx.tls);
     let connector = TokioConnector::new(options.socket);
 
     HyperTransportBuilder::new(connector, Spawner::new_tokio(None), cx.clock, cx.body_builder, cx.options, cx.sink)
         .pool_index(cx.pool_index)
-        .client_attributes(cx.runtime, cx.transport, cx.client_name)
+        .client_attributes(cx.runtime, cx.transport, cx.io, cx.client_name)
         .build(tls_backend)
-}
-
-/// Builds a [`TlsBackend`] from the client [`TlsOptions`].
-///
-/// With `rustls`, the backend uses aws-lc-rs and the platform trust store. rustls is the default.
-/// If only `native-tls` is enabled, native TLS is the default.
-fn build_tls_backend(options: &TransportOptions, tls: TlsOptions) -> TlsBackend {
-    let mut builder = TlsBackendBuilder::new();
-    if !options.supported_http_versions.is_empty() {
-        builder = builder.supported_http_versions(&options.supported_http_versions);
-    }
-
-    #[cfg(any(feature = "rustls", test))]
-    let builder = {
-        // rustls uses aws-lc-rs by default.
-        let provider = std::sync::Arc::new(::rustls::crypto::aws_lc_rs::default_provider());
-        let verifier = std::sync::Arc::new(
-            rustls_platform_verifier::Verifier::new(std::sync::Arc::clone(&provider))
-                .expect("the platform certificate verifier must initialize with the aws-lc-rs crypto provider"),
-        );
-        // configure_rustls makes rustls the default backend.
-        builder.configure_rustls(provider, verifier)
-    };
-
-    #[cfg(all(feature = "native-tls", not(any(feature = "rustls", test))))]
-    let builder = with_native_tls_default(builder);
-
-    // Transport build is infallible, so invalid TlsOptions are a programming error reported
-    // during client construction.
-    builder
-        .build_backend(tls)
-        .expect("TLS backend construction must succeed for the configured TlsOptions")
-}
-
-#[cfg(any(test, all(feature = "native-tls", not(feature = "rustls"))))]
-fn with_native_tls_default(builder: TlsBackendBuilder) -> TlsBackendBuilder {
-    builder.defaults_to_native_tls()
 }
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use std::future::Ready;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
+    use std::task::{Context, Poll};
     use std::time::{Duration, SystemTime};
 
     use bytesbuf::mem::{CallbackMemory, GlobalPool, HasMemory as _, Memory as _, OpaqueMemory};
+    use future_assert::FutureTestExt as _;
     use http::StatusCode;
     use http_extensions::FakeHandler;
+    use layered::Service as _;
     use observed::{Sink, SinkId};
     use thread_aware::{Relocator, unaware};
     use tick::{Clock, ClockControl};
 
-    use super::{HttpConnector, SocketOptions, TokioConnector, widen_socket_buffer_size};
+    use super::{SocketOptions, TokioConnector};
 
     static_assertions::assert_impl_all!(super::TokioDeps: Default);
 
-    #[test]
-    #[cfg_attr(miri, ignore = "native tests cover platform TLS initialization and default backend selection")]
-    fn native_tls_default_is_used_when_no_backend_is_explicit() {
-        let builder = super::with_native_tls_default(super::TlsBackendBuilder::new());
-        let backend = builder.build_backend(super::TlsOptions::default()).unwrap();
+    #[tokio::test]
+    #[cfg_attr(miri, ignore = "real loopback TCP sockets require unsupported OS access under Miri")]
+    async fn connected_socket_preserves_nodelay_and_accepts_all_options() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
 
-        assert!(matches!(backend, super::TlsBackend::NativeTls(_)));
+        for (scheme, nodelay) in [("http", false), ("https", true)] {
+            let endpoint = format!("{scheme}://{address}");
+            let options = SocketOptions::default()
+                .receive_buffer_size(64 * 1024)
+                .send_buffer_size(64 * 1024)
+                .no_delay(nodelay);
+            let input = super::BaseUri::try_from(endpoint.as_str()).unwrap();
+            let socket = TokioConnector::new(options).execute(input).await.unwrap();
+
+            assert_eq!(socket.into_inner().nodelay().unwrap(), nodelay);
+        }
     }
 
     #[test]
@@ -425,44 +414,17 @@ mod tests {
         }
     }
 
-    #[test]
-    #[cfg_attr(miri, ignore = "native tests cover platform TLS initialization and ALPN configuration")]
-    fn tls_backend_preserves_explicit_alpn_preference() {
-        for versions in [vec![http::Version::HTTP_2], vec![http::Version::HTTP_11]] {
-            let mut options = fetch_options::TransportOptions::default();
-            options.supported_http_versions = versions.clone();
-            let backend = super::build_tls_backend(&options, crate::tls::TlsOptions::default());
-            let fetch_tls::TlsBackend::Rustls(config) = backend else {
-                panic!("unit-test configuration selects rustls");
-            };
-            let expected = if versions[0] == http::Version::HTTP_2 {
-                b"h2".as_slice()
-            } else {
-                b"http/1.1".as_slice()
-            };
-            assert_eq!(config.alpn_protocols, [expected]);
-        }
-    }
-
-    #[test]
-    fn socket_buffer_sizes_are_forwarded_before_connecting() {
-        for options in [
-            SocketOptions::default().send_buffer_size(12_345),
-            SocketOptions::default().receive_buffer_size(23_456),
-        ] {
-            let actual = TokioConnector::new(options);
-            let mut expected = HttpConnector::new();
-            expected.enforce_http(false);
-            expected.set_send_buffer_size(options.send_buffer_size.map(widen_socket_buffer_size));
-            expected.set_recv_buffer_size(options.receive_buffer_size.map(widen_socket_buffer_size));
-            assert_eq!(format!("{:?}", actual.connector), format!("{expected:?}"));
-        }
-    }
-
     use super::{TokioDeps, create_tokio_builder};
     use crate::handlers::TransportHandler;
     use crate::pipeline::Pipeline;
     use crate::{HttpClient, HttpResponseBuilder};
+
+    // This runtime omits Tokio's I/O and time drivers for Miri compatibility.
+    // It is only for runtime-context construction and in-process fake requests.
+    fn run_tokio(future: impl Future<Output = ()>) {
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        runtime.block_on(future);
+    }
 
     #[test]
     fn tokio_builder_factory_receives_the_nondefault_transport_options() {
@@ -539,28 +501,34 @@ mod tests {
         assert_eq!(*seen.lock().unwrap(), [(time, SinkId::new("tokio_with_clock"))]);
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn test_builder_tokio() {
-        let clock = Clock::new_tokio();
-        let client = HttpClient::builder_tokio(TokioDeps::with_clock(&clock, Sink::noop()))
-            .minimal_pipeline()
-            .build();
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "rustls platform-verifier initialization calls Windows certificate FFI; pure Tokio builder factory tests and native transport tests retain coverage"
+    )]
+    fn test_builder_tokio() {
+        run_tokio(async {
+            let clock = Clock::new_tokio();
+            let client = HttpClient::builder_tokio(TokioDeps::with_clock(&clock, Sink::noop()))
+                .minimal_pipeline()
+                .build();
 
-        assert!(matches!(client.pipeline(), Pipeline::Minimal(_)));
+            assert!(matches!(client.pipeline(), Pipeline::Minimal(_)));
 
-        if let Pipeline::Minimal(dispatch) = client.pipeline() {
-            assert!(matches!(dispatch.mode, crate::handlers::DispatchMode::Single(_)));
-        }
+            if let Pipeline::Minimal(dispatch) = client.pipeline() {
+                assert!(matches!(dispatch.mode, crate::handlers::DispatchMode::Single(_)));
+            }
+        });
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn tokio_transport_options_default() {
-        insta::assert_debug_snapshot!(super::TokioTransportOptions::default());
+        assert_eq!(
+            super::TokioTransportOptions::default().socket,
+            fetch_options::SocketOptions::default()
+        );
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn configure_tokio_transport_options() {
         let options = super::TokioTransportOptions::default().socket(fetch_options::SocketOptions::default().no_delay(true));
@@ -568,7 +536,6 @@ mod tests {
         assert_eq!(options.socket.no_delay, Some(true));
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn socket_buffer_sizes_are_widened_verbatim() {
         assert_eq!(super::widen_socket_buffer_size(0), 0);
@@ -576,7 +543,6 @@ mod tests {
         assert_eq!(super::widen_socket_buffer_size(u32::MAX), u32::MAX as usize);
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn assert_tokio_transport_options_type() {
         static_assertions::assert_impl_all!(
@@ -588,187 +554,166 @@ mod tests {
         );
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn test_new_tokio() {
-        let clock = Clock::new_tokio();
-        let client = HttpClient::builder_tokio(TokioDeps::with_clock(&clock, Sink::noop())).build();
-
-        assert!(client.pipeline().is_standard());
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn new_tokio_uses_default_deps() {
-        // new_tokio uses TokioDeps::new, Clock::new_tokio, and the standard pipeline.
-        let client = HttpClient::new_tokio();
-
-        assert!(client.pipeline().is_standard());
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn tokio_client_works_after_relocation() {
-        let clock = Clock::new_tokio();
-
-        let mut client = HttpClient::builder_tokio(TokioDeps::with_clock(&clock, Sink::noop()))
-            .custom_pipeline(|_root, _ctx| FakeHandler::from_fn(|_request| HttpResponseBuilder::new_fake().status(StatusCode::OK).build()))
-            .build();
-
-        // Send a request before relocation.
-        let response = client.get("https://example.com").fetch().await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-
-        // Move the client to another thread coordinate.
-        _ = Relocator::between_threads().source(false).relocate(&mut client);
-
-        // Send a request after relocation.
-        let response = client.get("https://example.com/after-relocation").fetch().await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-    }
-
-    #[cfg_attr(miri, ignore)]
     #[test]
-    fn build_tls_backend_skips_empty_supported_http_versions() {
-        use fetch_options::TransportOptions;
+    #[cfg_attr(
+        miri,
+        ignore = "rustls platform-verifier initialization calls Windows certificate FFI; pure Tokio builder factory tests and native transport tests retain coverage"
+    )]
+    fn test_new_tokio() {
+        run_tokio(async {
+            let clock = Clock::new_tokio();
+            let client = HttpClient::builder_tokio(TokioDeps::with_clock(&clock, Sink::noop())).build();
 
-        use crate::tls::TlsOptions;
-
-        // An empty supported_http_versions list means no preference. Do not pass it to
-        // TlsBackendBuilder::supported_http_versions because that method panics on an empty slice.
-        let mut options = TransportOptions::default();
-        options.supported_http_versions = Vec::new();
-
-        // Skip the empty list.
-        let _backend = super::build_tls_backend(&options, TlsOptions::default());
+            assert!(client.pipeline().is_standard());
+        });
     }
 
-    /// Dials `127.0.0.1:port` over `http` through a [`TokioConnector`] configured with `options`.
-    async fn connect_with(options: fetch_options::SocketOptions, port: u16) -> http_extensions::Result<tokio::net::TcpStream> {
-        connect_to(options, &format!("http://127.0.0.1:{port}")).await
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "rustls platform-verifier initialization calls Windows certificate FFI; pure Tokio builder factory tests and native transport tests retain coverage"
+    )]
+    fn new_tokio_uses_default_deps() {
+        run_tokio(async {
+            // new_tokio uses TokioDeps::new, Clock::new_tokio, and the standard pipeline.
+            let client = HttpClient::new_tokio();
+
+            assert!(client.pipeline().is_standard());
+        });
     }
 
-    /// Dials `uri` through a [`TokioConnector`] configured with `options`.
-    async fn connect_to(options: fetch_options::SocketOptions, uri: &str) -> http_extensions::Result<tokio::net::TcpStream> {
-        use layered::Service as _;
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "rustls platform-verifier initialization calls Windows certificate FFI; native relocation tests retain transport coverage"
+    )]
+    fn tokio_client_works_after_relocation() {
+        run_tokio(async {
+            let clock = Clock::new_tokio();
+            let pipeline_factory_calls = Arc::new(AtomicUsize::new(0));
 
-        let base_uri = templated_uri::BaseUri::try_from(uri)?;
+            let mut client = HttpClient::builder_tokio(TokioDeps::with_clock(&clock, Sink::noop()))
+                .custom_pipeline({
+                    let pipeline_factory_calls = Arc::clone(&pipeline_factory_calls);
+                    move |_root, _ctx| {
+                        // This same-thread smoke check orders no other state through the counter.
+                        pipeline_factory_calls.fetch_add(1, Ordering::Relaxed);
+                        FakeHandler::from_fn(|_request| HttpResponseBuilder::new_fake().status(StatusCode::OK).build())
+                    }
+                })
+                .build();
 
-        super::TokioConnector::new(options)
-            .execute(base_uri)
-            .await
-            .map(hyper_util::rt::TokioIo::into_inner)
+            // Send a request before relocation.
+            let response = client.get("https://example.com").fetch().await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+
+            // Move the client to another thread coordinate.
+            _ = Relocator::between_threads().source(false).relocate(&mut client);
+
+            // Send a request after relocation.
+            let response = client.get("https://example.com/after-relocation").fetch().await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            // Relocation and both requests complete on this thread, so a relaxed read
+            // observes the factory invocation without stronger synchronization.
+            assert_eq!(pipeline_factory_calls.load(Ordering::Relaxed), 1);
+        });
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn connector_connects_with_default_options() -> http_extensions::Result<()> {
-        use fetch_options::SocketOptions;
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let port = listener.local_addr()?.port();
-
-        // Default options request no tuning and leave the effective behavior to lower layers.
-        let stream = connect_with(SocketOptions::default(), port).await?;
-        assert_eq!(stream.peer_addr()?.port(), port);
-        Ok(())
+    /// Records requests to a scripted connector without opening a socket.
+    #[derive(Clone, Default)]
+    struct ScriptedConnector {
+        calls: Arc<Mutex<Vec<http::Uri>>>,
+        failure: Option<std::io::ErrorKind>,
+        readiness_failure: Option<std::io::ErrorKind>,
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn connector_applies_no_delay() -> http_extensions::Result<()> {
-        use fetch_options::SocketOptions;
+    impl tower_service::Service<http::Uri> for ScriptedConnector {
+        type Response = ();
+        type Error = WrappingError;
+        type Future = Ready<Result<Self::Response, Self::Error>>;
 
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let port = listener.local_addr()?.port();
+        fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(match self.readiness_failure {
+                Some(kind) => Err(WrappingError(std::io::Error::from(kind))),
+                None => Ok(()),
+            })
+        }
 
-        // `no_delay` is applied to the connected stream, so it is observable on the result.
-        let stream = connect_with(SocketOptions::default().no_delay(true), port).await?;
-        assert!(stream.nodelay()?);
-
-        let stream = connect_with(SocketOptions::default().no_delay(false), port).await?;
-        assert!(!stream.nodelay()?);
-
-        Ok(())
+        fn call(&mut self, req: http::Uri) -> Self::Future {
+            self.calls.lock().unwrap().push(req);
+            std::future::ready(match self.failure {
+                Some(kind) => Err(WrappingError(std::io::Error::from(kind))),
+                None => Ok(()),
+            })
+        }
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn connector_connects_with_all_options_set() -> http_extensions::Result<()> {
-        use fetch_options::SocketOptions;
+    #[test]
+    fn connector_forwards_http_and_https_effective_ports() {
+        let mut connector = ScriptedConnector::default();
+        for uri in [
+            "http://example.test/path/",
+            "https://example.test/path/",
+            "http://example.test:8123/path/",
+            "https://example.test:9443/path/",
+        ] {
+            super::execute_with_connector(&mut connector, uri.parse().unwrap())
+                .unwrap_ready()
+                .unwrap();
+        }
 
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let port = listener.local_addr()?.port();
-
-        // The kernel is free to clamp or scale the requested buffer sizes, and hyper only warns
-        // when it rejects one outright, so the sizes are not observable on the result. What is
-        // asserted is that requesting them does not prevent the connection from being made.
-        let options = SocketOptions::default()
-            .receive_buffer_size(64 * 1024)
-            .send_buffer_size(64 * 1024)
-            .no_delay(true);
-
-        let stream = connect_with(options, port).await?;
-        assert_eq!(stream.peer_addr()?.port(), port);
-        assert!(stream.nodelay()?);
-        Ok(())
+        assert_eq!(
+            connector.calls.lock().unwrap().iter().map(ToString::to_string).collect::<Vec<_>>(),
+            [
+                "http://example.test:80/path/",
+                "https://example.test:443/path/",
+                "http://example.test:8123/path/",
+                "https://example.test:9443/path/",
+            ]
+        );
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn connector_accepts_https_targets() -> http_extensions::Result<()> {
-        use fetch_options::SocketOptions;
+    #[test]
+    fn connector_propagates_poll_ready_error_without_calling_the_service() {
+        let mut connector = ScriptedConnector {
+            readiness_failure: Some(std::io::ErrorKind::ConnectionRefused),
+            ..ScriptedConnector::default()
+        };
 
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let port = listener.local_addr()?.port();
+        let result = super::execute_with_connector(&mut connector, "http://example.test".parse().unwrap()).unwrap_ready();
 
-        // The transport adds TLS after this connector. HTTPS targets retain their scheme but this
-        // connector must open plain TCP. Therefore, enforce_http(false) is required.
-        let stream = connect_to(SocketOptions::default(), &format!("https://127.0.0.1:{port}")).await?;
-
-        assert_eq!(stream.peer_addr()?.port(), port);
-        Ok(())
+        assert!(result.is_err());
+        assert!(connector.calls.lock().unwrap().is_empty());
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn connector_rejects_non_http_schemes() -> http_extensions::Result<()> {
+    #[test]
+    fn connector_rejects_non_http_schemes_without_calling_the_service() {
         use ohno::Labeled as _;
         use seatbelt::{Recovery as _, RecoveryKind};
 
-        // RequestFilter::HttpAndHttps admits any scheme and enforce_http(false) disables the hyper
-        // check. The explicit guard rejects FTP before dialing. The explicit port makes the scheme
-        // guard, not default-port resolution, reject the request.
-        let error = connect_to(fetch_options::SocketOptions::default(), "ftp://127.0.0.1:21")
-            .await
-            .expect_err("the connector rejects every non-HTTP scheme before dialing");
+        let mut connector = ScriptedConnector::default();
+        let error = super::execute_with_connector(&mut connector, "ftp://example.test:21".parse().unwrap())
+            .unwrap_ready()
+            .expect_err("the connector rejects every non-HTTP scheme before calling the service");
 
         assert_eq!(error.label().as_str(), "scheme_not_allowed");
-        assert!(
-            error.to_string().contains("'ftp'"),
-            "the diagnostic must identify the rejected scheme: {error}"
-        );
         assert_eq!(error.recovery().kind(), RecoveryKind::Never);
-        Ok(())
+        assert!(error.to_string().contains("ftp"));
+        assert!(connector.calls.lock().unwrap().is_empty());
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn connector_surfaces_connect_failure_as_recoverable_io_error() -> http_extensions::Result<()> {
+    #[test]
+    fn connector_maps_injected_connection_refused_without_losing_its_cause() {
         use seatbelt::{Recovery as _, RecoveryInfo};
 
-        // Drop the listener so the connection fails. Another process can bind the port during the
-        // short interval before the connection, but that interval is only a few microseconds.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let port = listener.local_addr()?.port();
-        drop(listener);
+        let mut connector = ScriptedConnector {
+            failure: Some(std::io::ErrorKind::ConnectionRefused),
+            ..ScriptedConnector::default()
+        };
+        let error = super::execute_with_connector(&mut connector, "http://example.test".parse().unwrap())
+            .unwrap_ready()
+            .expect_err("the scripted connector refuses the connection");
 
-        let error = connect_with(fetch_options::SocketOptions::default().send_buffer_size(64 * 1024), port)
-            .await
-            .expect_err("the listener was dropped before dialing, so the connection must be refused");
-
-        // hyper's own `Display` is only a static summary, so the operating system detail has to
-        // survive in the source chain for the message to be diagnosable at all.
         assert!(
             std::error::Error::source(&error).is_some(),
             "the underlying I/O cause must be preserved, got: {error}"
@@ -778,7 +723,6 @@ mod tests {
             RecoveryInfo::from(std::io::ErrorKind::ConnectionRefused).kind(),
             "the refused connection must keep the recovery classification of a plain I/O error"
         );
-        Ok(())
     }
 
     /// An error that is not itself an [`std::io::Error`] but wraps one, mirroring the shape of
@@ -798,7 +742,6 @@ mod tests {
         }
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn io_error_kind_walks_the_source_chain() {
         // hyper's connect error is not an `io::Error` and only carries a static message, so the

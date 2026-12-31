@@ -57,6 +57,10 @@ impl FieldEncodeOutput for CollectOutput {
     fn push_value(&mut self, value: FieldValue) -> Result<(), InsertError> {
         try_push_collected_value(&mut self.values, value)
     }
+
+    fn push_u64(&mut self, value: u64) -> Result<(), InsertError> {
+        self.push_value(FieldValue::from(value))
+    }
 }
 
 fn reserve_collected_values(values: &mut EncodedValues, additional: usize) -> Result<(), InsertError> {
@@ -66,9 +70,8 @@ fn reserve_collected_values(values: &mut EncodedValues, additional: usize) -> Re
     if tests::FAIL_NEXT_VALUE_RESERVATION.replace(false) {
         return Err(InsertError::new(InsertErrorKind::AllocationFailed));
     }
-    values
-        .try_reserve(additional)
-        .map_err(|_error| InsertError::new(InsertErrorKind::AllocationFailed))
+    values.try_reserve(additional)?;
+    Ok(())
 }
 
 fn try_push_collected_value(values: &mut EncodedValues, value: FieldValue) -> Result<(), InsertError> {
@@ -85,9 +88,7 @@ fn reserve_bytes(length: usize) -> Result<Vec<u8>, InsertError> {
         return Err(InsertError::new(InsertErrorKind::AllocationFailed));
     }
     let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(length)
-        .map_err(|_error| InsertError::new(InsertErrorKind::AllocationFailed))?;
+    bytes.try_reserve_exact(length)?;
     Ok(bytes)
 }
 
@@ -128,8 +129,7 @@ impl FieldValueWriter for CollectWriter<'_> {
         let value = match self.bytes {
             WriterBytes::Inline(bytes) => FieldValue::from_bytes(bytes),
             WriterBytes::Spilled(bytes) => FieldValue::try_from(bytes),
-        }
-        .map_err(|_invalid| InsertError::new(InsertErrorKind::InvalidValue))?
+        }?
         .with_sensitive(self.sensitive);
         try_push_collected_value(self.values, value)
     }
@@ -158,16 +158,52 @@ impl FieldValueWriter for CollectWriter<'_> {
 /// container prefers. There is deliberately no `remove_encoded`, because
 /// removal has nothing to encode.
 ///
+/// # Mutable-reference forwarding
+///
+/// This crate provides a blanket `impl<S: FieldSink + ?Sized> FieldSink for &mut S`
+/// so trait-object sinks (`&mut dyn FieldSink`) and generic callers work seamlessly.
+/// Because [`set_encoded`] and [`append_encoded`] require `Self: Sized`, that
+/// blanket implementation forwards only [`set_values`], [`append_values`], and
+/// [`remove_values`]. When a by-value generic parameter `S: FieldSink` is
+/// instantiated as `&mut HeaderMap`, calling [`set_encoded`] or
+/// [`append_encoded`] uses the blanket implementation's defaults (collecting
+/// into an intermediate [`EncodedValues`]) rather than `HeaderMap`'s
+/// direct-encoding overrides.
+///
+/// Prefer taking `sink: &mut S` with `S: FieldSink` in generic helpers so
+/// calling the helper with `&mut HeaderMap` keeps `S = HeaderMap` and
+/// dispatches to the concrete override:
+///
+/// ```rust
+/// # #[cfg(feature = "http")]
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// use http::HeaderMap;
+/// use http_headers::FieldName;
+/// use http_headers::sink::{FieldSink, InsertError, U64Encoder};
+///
+/// fn write_length<S: FieldSink>(sink: &mut S, len: u64) -> Result<(), InsertError> {
+///     sink.set_encoded(&FieldName::ContentLength, U64Encoder::new(len))
+/// }
+///
+/// let mut map = HeaderMap::new();
+/// write_length(&mut map, 42)?;
+/// # Ok(())
+/// # }
+/// # #[cfg(not(feature = "http"))]
+/// # fn main() {}
+/// ```
+///
 /// [`set_values`]: FieldSink::set_values
 /// [`append_values`]: FieldSink::append_values
 /// [`remove_values`]: FieldSink::remove_values
+/// [`set_encoded`]: FieldSink::set_encoded
 /// [`append_encoded`]: FieldSink::append_encoded
 ///
 /// # Examples
 ///
 /// ```rust
 /// # #[cfg(feature = "http")]
-/// # fn main() -> Result<(), http_headers::sink::InsertError> {
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// use http::HeaderMap;
 /// use http_headers::sink::{EncodedValues, FieldSink};
 /// use http_headers::source::FieldSource;
@@ -176,11 +212,9 @@ impl FieldValueWriter for CollectWriter<'_> {
 /// let mut map = HeaderMap::new();
 /// let values = EncodedValues::single(FieldValue::from_static("client/1"));
 /// FieldSink::set_values(&mut map, &FieldName::UserAgent, values)?;
-/// let stored = FieldSource::lines(&map, &FieldName::UserAgent).expect("value was stored");
-/// assert_eq!(
-///     stored.exactly_one().expect("exactly one value").as_bytes(),
-///     b"client/1"
-/// );
+/// if let Some(stored) = FieldSource::lines(&map, &FieldName::UserAgent) {
+///     assert_eq!(stored.exactly_one()?.as_bytes(), b"client/1");
+/// }
 /// FieldSink::remove_values(&mut map, &FieldName::UserAgent);
 /// assert!(!FieldSource::contains(&map, &FieldName::UserAgent));
 /// # Ok(())
@@ -245,6 +279,26 @@ pub trait FieldSink: FieldSource {
 
     /// Removes every field line stored under `name`.
     fn remove_values(&mut self, name: &'static FieldName);
+}
+
+impl<S> FieldSink for &mut S
+where
+    S: FieldSink + ?Sized,
+{
+    #[inline]
+    fn set_values(&mut self, name: &'static FieldName, values: EncodedValues) -> Result<(), InsertError> {
+        (**self).set_values(name, values)
+    }
+
+    #[inline]
+    fn append_values(&mut self, name: &'static FieldName, values: EncodedValues) -> Result<(), InsertError> {
+        (**self).append_values(name, values)
+    }
+
+    #[inline]
+    fn remove_values(&mut self, name: &'static FieldName) {
+        (**self).remove_values(name);
+    }
 }
 
 #[cfg(test)]

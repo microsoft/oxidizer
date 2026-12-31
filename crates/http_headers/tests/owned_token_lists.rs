@@ -3,8 +3,6 @@
 
 //! Typed list construction across inline and shared field-value sizes.
 
-#![cfg(feature = "headers-negotiation")]
-
 use http_headers::headers::{AllowOwned, FieldNameView, MethodView, VaryEntryView, VaryOwned};
 
 #[test]

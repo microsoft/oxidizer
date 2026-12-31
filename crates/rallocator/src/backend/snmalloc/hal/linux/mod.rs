@@ -3,7 +3,7 @@
 
 //! Linux virtual memory and allocation-free process-private `futex` waits.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::AtomicU32;
 
 pub(crate) const PAGE: usize = 4096;
 // Preserve the v4 backend's reservation/refill policy across operating systems.
@@ -100,29 +100,20 @@ pub(crate) unsafe fn release(address: *mut u8, size: usize) {
     crate::backend::snmalloc::abort::require(unsafe { libc::munmap(address.cast(), size) } == 0);
 }
 
-pub(crate) fn wait(word: &AtomicU32, expected: u32) {
-    // Bound broken wake protocols in unit tests so mutation runs fail rather
-    // than strand the test process. Production waits have no deadline.
-    const TIMEOUT: *const libc::timespec = if cfg!(test) {
-        &libc::timespec { tv_sec: 30, tv_nsec: 0 }
-    } else {
-        std::ptr::null()
+/// Performs one Linux futex wait call.
+pub(super) fn wait_once(word: &AtomicU32, expected: u32) {
+    // SAFETY: AtomicU32 provides the aligned four-byte futex word, which
+    // stays live until this wait returns.
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_futex,
+            word.as_ptr(),
+            libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG,
+            expected,
+            std::ptr::null::<libc::timespec>(),
+        )
     };
-    while word.load(Ordering::Acquire) == expected {
-        // SAFETY: AtomicU32 provides the aligned four-byte futex word, which
-        // stays live until this wait returns. The optional timeout stays live
-        // through the syscall.
-        let result = unsafe {
-            libc::syscall(
-                libc::SYS_futex,
-                word.as_ptr(),
-                libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG,
-                expected,
-                TIMEOUT,
-            )
-        };
-        check_wait_result(result);
-    }
+    check_wait_result(result);
 }
 
 /// Wakes one waiter without reading the possibly departed stack node in Rust.
@@ -150,6 +141,32 @@ fn check_wait_error(error: Option<i32>) {
     crate::backend::snmalloc::abort::require(matches!(error, Some(libc::EAGAIN | libc::EINTR)));
 }
 
+/// Runs the fatal-path fixture for an unexpected futex wake error.
+#[cfg(test)]
+pub(crate) fn fatal_unexpected_wake_error() {
+    wake_one(std::ptr::without_provenance(1));
+}
+
+/// Runs the fatal-path fixture for an unexpected futex wait error.
+#[cfg(test)]
+pub(crate) fn fatal_unexpected_wait_error() {
+    // SAFETY: The kernel rejects the null futex address; no Rust reference or
+    // memory access is formed from that address.
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_futex,
+            std::ptr::null::<u32>(),
+            libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG,
+            0_u32,
+            std::ptr::null::<libc::timespec>(),
+        )
+    };
+    let error = std::io::Error::last_os_error().raw_os_error();
+    assert_eq!(result, -1);
+    assert_eq!(error, Some(libc::EFAULT));
+    check_wait_result(result);
+}
+
 #[cfg(test)]
 mod tests {
     use super::{PAGE, RESERVE_MIN, reserve_with_page_size};
@@ -173,15 +190,11 @@ mod tests {
         assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::EAGAIN));
         super::check_wait_result(result);
         super::check_wait_result(0);
-        super::wait(&word, 0);
+        crate::backend::snmalloc::hal::wait(&word, 0);
     }
 
     #[test]
-    fn unexpected_wake_error_aborts_but_departed_waiters_are_tolerated() {
-        crate::backend::snmalloc::abort::assert_aborts(
-            "backend::snmalloc::hal::linux::tests::unexpected_wake_error_aborts_but_departed_waiters_are_tolerated",
-            || super::wake_one(std::ptr::without_provenance(1)),
-        );
+    fn departed_waiters_are_tolerated() {
         super::check_wake_error(Some(libc::EFAULT));
     }
 
@@ -211,26 +224,7 @@ mod tests {
     }
 
     #[test]
-    fn unexpected_wait_error_aborts_instead_of_retrying_forever() {
-        crate::backend::snmalloc::abort::assert_aborts(
-            "backend::snmalloc::hal::linux::tests::unexpected_wait_error_aborts_instead_of_retrying_forever",
-            || {
-                // SAFETY: The kernel rejects the null futex address; no Rust
-                // reference or memory access is formed from that address.
-                let result = unsafe {
-                    libc::syscall(
-                        libc::SYS_futex,
-                        std::ptr::null::<u32>(),
-                        libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG,
-                        0_u32,
-                        std::ptr::null::<libc::timespec>(),
-                    )
-                };
-                assert_eq!(result, -1);
-                assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::EFAULT));
-                super::check_wait_result(result);
-            },
-        );
+    fn retryable_wait_errors_are_tolerated() {
         super::check_wait_error(Some(libc::EAGAIN));
         super::check_wait_error(Some(libc::EINTR));
     }

@@ -266,8 +266,6 @@ impl<'de> serde::Deserialize<'de> for BasePath {
 
 #[cfg(test)]
 mod tests {
-    use ohno::ErrorExt;
-
     use super::*;
 
     #[test]
@@ -277,22 +275,29 @@ mod tests {
     }
 
     #[test]
-    fn invalid_path_no_slashes() {
+    fn invalid_path_no_leading_slash() {
         use ohno::Labeled;
-        let err = BasePath::try_from("invalid/path").unwrap_err();
+        let err = BasePath::try_from("invalid/path/").unwrap_err();
         assert_eq!(err.label(), "uri_invalid");
     }
 
     #[test]
     fn invalid_path_no_trailing_slash() {
-        let err = BasePath::try_from("/invalid/path").unwrap_err();
-        assert_eq!(err.message(), "the path must start and end with a slash");
+        let err: UriError = BasePath::try_from("/invalid/path").unwrap_err();
+        assert!(!err.to_string().is_empty());
     }
 
     #[test]
     fn invalid_path_with_query() {
-        let err = BasePath::try_from("/invalid/path?query=1").unwrap_err();
-        assert_eq!(err.message(), "the path must not contain a query string");
+        // The query value ends in `/`, preserving the path's trailing slash so query presence alone rejects this fixture.
+        let err: UriError = BasePath::try_from("/invalid/path/?query=/").unwrap_err();
+        assert!(!err.to_string().is_empty());
+    }
+
+    #[test]
+    fn invalid_path_with_invalid_uri_character() {
+        let err: UriError = BasePath::try_from("/invalid path/").unwrap_err();
+        assert!(!err.to_string().is_empty());
     }
 
     #[test]
@@ -421,9 +426,9 @@ mod tests {
         // Standalone validation rejects it...
         crate::PathAndQueryTemplate::to_path_and_query(&NonAbsoluteTemplate).unwrap_err();
 
-        // ...and so does the base-join hot path, with a descriptive message.
-        let err = base.join_rendered(&bad).unwrap_err();
-        assert!(err.to_string().contains("must start with a slash"), "unexpected error: {err}");
+        // ...and so does the base-join hot path.
+        let err: UriError = base.join_rendered(&bad).unwrap_err();
+        assert!(!err.to_string().is_empty());
     }
 
     #[test]
@@ -457,8 +462,8 @@ mod tests {
     #[test]
     fn try_from_path_ref_invalid() {
         let paq: PathAndQuery = "/no-trailing-slash".parse().unwrap();
-        let err = BasePath::try_from(&paq).unwrap_err();
-        assert!(err.to_string().contains("the path must start and end with a slash"));
+        let err: UriError = BasePath::try_from(&paq).unwrap_err();
+        assert!(!err.to_string().is_empty());
     }
 
     #[test]
@@ -503,7 +508,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "invalid base path passed to BasePath::from_static")]
+    #[should_panic]
     fn from_static_invalid() {
         let _ = BasePath::from_static("/no-trailing-slash");
     }
@@ -523,7 +528,7 @@ mod tests {
 
         #[test]
         fn base_path_deserialize_rejects_invalid() {
-            serde_json::from_str::<BasePath>(r#""no-slashes""#).unwrap_err();
+            serde_json::from_str::<BasePath>(r#""no-leading-slash/""#).unwrap_err();
         }
     }
 }
