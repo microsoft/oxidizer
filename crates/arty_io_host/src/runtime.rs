@@ -36,30 +36,28 @@ use crate::{ContextError, DriverHost};
 /// first requests a context type. Driver creation failure marks this shared
 /// runtime failed. [`execute_cycle`](crate::DriverHost::execute_cycle) returns
 /// operation errors to its caller, which owns the shutdown policy.
-#[derive(Clone)]
+#[derive(Clone, derive_more::Debug)]
 pub struct IoRuntime {
+    #[debug(skip)]
     registry: Arc<Mutex<Registry>>,
     sink: Sink,
     #[cfg(test)]
+    #[debug(skip)]
     resolution_hook: Option<Arc<dyn Fn(TypeId) + Send + Sync>>,
     /// Runs in a condition-variable predicate after a resolver starts waiting.
     ///
     /// The hook runs under the slot-state mutex, may run multiple times, and
     /// must return promptly without re-entering the slot locks.
     #[cfg(test)]
+    #[debug(skip)]
     waiter_hook: Option<Arc<dyn Fn(TypeId) + Send + Sync>>,
     /// Runs after initialization starts and the slot lock is released.
     ///
     /// The hook runs before the fatal-failure check and options provider. It
     /// may pause the initializer to coordinate tests.
     #[cfg(test)]
+    #[debug(skip)]
     initializing_hook: Option<Arc<dyn Fn(TypeId) + Send + Sync>>,
-}
-
-impl fmt::Debug for IoRuntime {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("IoRuntime").finish_non_exhaustive()
-    }
 }
 
 impl PartialEq for IoRuntime {

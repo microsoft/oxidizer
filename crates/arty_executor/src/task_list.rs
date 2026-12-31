@@ -7,9 +7,12 @@ use std::rc::Rc;
 use crate::{TaskHandle, TaskPtr};
 
 /// Intrusive owner-thread inventory of all pending tasks.
-#[derive(Default)]
+#[derive(Default, derive_more::Debug)]
 pub(crate) struct TaskList {
+    // Keep task-allocation addresses out of Debug output.
+    #[debug(skip)]
     head: Option<TaskPtr>,
+    #[debug(skip)]
     tail: Option<TaskPtr>,
     _owner_thread: PhantomData<Rc<()>>,
 }
@@ -74,12 +77,6 @@ impl TaskList {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.head.is_none()
-    }
-}
-
-impl std::fmt::Debug for TaskList {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TaskList").finish_non_exhaustive()
     }
 }
 

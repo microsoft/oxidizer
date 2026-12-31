@@ -29,7 +29,7 @@ use crate::runtime::worker::asynchronous::LocalWorker;
 /// the assigned worker handles the request. A saved clone can regain access
 /// when the same thread reattaches at the same thread coordinate. Access fails
 /// if that coordinate changes, including a change to its recorded NUMA node.
-#[derive(Clone)]
+#[derive(Clone, derive_more::Debug)]
 pub struct Io {
     runtime: IoRuntime,
     dispatcher: DispatcherClient,
@@ -176,14 +176,6 @@ impl Io {
         });
         self.dispatcher.core().access_io(worker, access)?;
         receive_context(&result_rx, &self.dispatcher)
-    }
-}
-
-impl fmt::Debug for Io {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct(type_name::<Self>())
-            .field("thread", &self.thread)
-            .finish_non_exhaustive()
     }
 }
 
