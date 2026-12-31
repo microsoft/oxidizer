@@ -148,6 +148,10 @@ anvil-tool-cargo-aprz-validate-prereqs: (_check-tool "cargo-aprz" cargo_aprz_ver
 
 [group("anvil-setup")]
 [private]
+anvil-tool-cargo-ark-install installer="install": (_install-tool "cargo-ark" cargo_ark_version installer)
+
+[group("anvil-setup")]
+[private]
 anvil-tool-cargo-audit-install installer="install": (_install-tool "cargo-audit" cargo_audit_version installer)
 [group("anvil-setup")]
 [private]
@@ -300,6 +304,7 @@ rust_nightly := "nightly-2026-10-31"
 rust_nightly_external_types := "nightly-2026-06-22"
 
 cargo_aprz_version := "1.2.2"
+cargo_ark_version := "0.3.0"
 cargo_audit_version := "0.22.2"
 cargo_bolero_version := "0.13.5"
 cargo_careful_version := "0.4.10"
@@ -314,14 +319,13 @@ cargo_ensure_no_default_features_version := "1.1.1"
 cargo_ensure_no_test_features_version := "0.1.0"
 cargo_hack_version := "0.6.45"
 cargo_heather_version := "0.3.0"
-# Temporary override for the diff-based mutation check fix when no mutants match the diff; remove once Cargo Anvil pins this version or newer.
 cargo_gamma_version := "0.9.2"
 cargo_llvm_cov_version := "0.9.1"
 cargo_nextest_version := "0.9.150"
 cargo_sort_version := "2.1.4"
-cargo_spellotron_version := "0.1.1"
+cargo_spellotron_version := "0.1.2"
 cargo_udeps_version := "0.1.61"
-cargo_unused_deps_version := "0.3.3"
+cargo_unused_deps_version := "0.3.4"
 
 # Install prerequisites for the `anvil-pr` recipe.
 [private]
@@ -365,9 +369,13 @@ anvil-full-validate-prereqs: \
 
 # Install every tool and component in the anvil catalog.
 [group("anvil-setup")]
-anvil-setup installer="install": (anvil-full-setup installer) (anvil-audit-setup installer) (anvil-tool-cargo-delta-install installer)
+anvil-setup installer="install": \
+    (anvil-full-setup installer) \
+    (anvil-audit-setup installer) \
+    (anvil-tool-cargo-delta-install installer) \
+    (anvil-pr-release-setup installer)
 
-# Validate every tool and component in the anvil catalog.
+# Validate required tools and components, not advisory release prerequisites.
 [group("anvil-setup")]
 anvil-validate-prereqs: anvil-full-validate-prereqs anvil-audit-validate-prereqs anvil-tool-cargo-delta-validate-prereqs
 
@@ -837,6 +845,12 @@ anvil-pr-miri-setup installer="install": \
 anvil-pr-miri-validate-prereqs: \
     anvil-tool-cargo-delta-validate-prereqs \
     anvil-miri-validate-prereqs
+
+# Install optional prerequisites for the release observation group.
+[private]
+anvil-pr-release-setup installer="install": \
+    (anvil-tool-cargo-each-install installer) \
+    (anvil-tool-cargo-ark-install installer)
 
 # Install prerequisites for the `anvil-scheduled-test` recipe.
 [private]

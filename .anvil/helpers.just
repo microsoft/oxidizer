@@ -16,7 +16,7 @@ anvil_pr_miri_skip := ""
 [no-exit-message]
 [env("ANVIL_IMPACT", "off")]
 _anvil-unscoped name:
-    {{ just_executable() }} --justfile {{ quote(justfile()) }} --set anvil_impact_override off {{ if name == "full" { "--set anvil_pr_miri_skip true" } else { "" } }} _anvil-{{ name }}
+    {{ just_executable() }} --justfile {{ quote(justfile()) }} --set rust_nightly {{ quote(rust_nightly) }} --set anvil_impact_override off {{ if name == "full" { "--set anvil_pr_miri_skip true" } else { "" } }} _anvil-{{ name }}
 
 anvil_impact_override := ""
 anvil_impact_mode := if anvil_impact_override != "" {
@@ -158,22 +158,7 @@ anvil_bolero_host_target := shell("rustc +" + rust_nightly + " --print host-tupl
 _ensure-target-dir: anvil-impact
     {{ if path_exists("target") == "true" { "# target directory already exists" } else { "mkdir target" } }}
 
-anvil_careful_prefix := if anvil_impact_mode == "off" {
-    ""
-} else if trim(read(anvil_impact_input_dir + "/affected.packages")) == "" {
-    "# "
-} else {
-    ""
-}
-anvil_careful_target_dir := if anvil_careful_prefix == "" {
-    "target" / "anvil" / "careful" / sha256(
-        shell("rustup run " + rust_nightly + " rustc -vV")
-        + "\n"
-        + sha256_file(require("cargo-careful"))
-    )
-} else {
-    ""
-}
+anvil_careful_target_root := "target" / "anvil" / "careful"
 
 anvil_coverage_gate_host_target := shell("rustc +" + rust_nightly + " --print host-tuple")
 anvil_coverage_gate_local_command := shell(
@@ -204,6 +189,10 @@ anvil_miri_library_path := anvil_miri_target_libdir + if anvil_miri_inherited_li
 anvil_miri_build_dir_layout_opt_out := if os() == "windows" { "1" } else { env("__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT", "0") }
 anvil_miri_race_seed_windows := "01=1..3 02=3..5 03=5..7 04=7..9 05=9..11 06=11..13 07=13..15 08=15..17 09=17..19 10=19..21 11=21..23 12=23..25 13=25..27 14=27..29 15=29..31 16=31..33 17=33..35 18=35..37 19=37..39 20=39..41 21=41..43 22=43..45 23=45..47 24=47..49 25=49..51 26=51..53 27=53..55 28=55..57 29=57..59 30=59..61 31=61..63"
 anvil_miri_race_seed_window := replace_regex(anvil_miri_race_seed_windows, ".*(?:^| )" + datetime("%d") + "=([^ ]+)(?: |$).*", "$1")
+# Environment values cannot contain NUL, so this sentinel distinguishes an
+# unset encoded-flags variable from one that is present with an empty value.
+anvil_miri_encoded_rustflags := env("CARGO_ENCODED_RUSTFLAGS", "\u{0}")
+anvil_miri_encoded_rustflags_set := if anvil_miri_encoded_rustflags == "\u{0}" { "false" } else { "true" }
 
 # Test mode compiles once and lets cargo-each run Cargo's executable test
 # artifacts from their package roots. Example mode runs directly through Miri.
@@ -212,7 +201,22 @@ anvil_miri_race_seed_window := replace_regex(anvil_miri_race_seed_windows, ".*(?
 [env(anvil_miri_library_path_name, anvil_miri_library_path)]
 [env("__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT", anvil_miri_build_dir_layout_opt_out)]
 [private]
-_anvil-miri-test profile package="" test_filter="" example="" selection=(if package == "" { anvil_affected_selection } else { "--package " + quote(package) }) $MIRIFLAGS=(trim(if profile == "tree-borrows" { "-Zmiri-tree-borrows " + env("MIRIFLAGS", "") } else if profile == "strict-provenance" { "-Zmiri-strict-provenance " + env("MIRIFLAGS", "") } else if profile == "race-coverage" { "-Zmiri-many-seeds=" + anvil_miri_race_seed_window + " " + env("MIRIFLAGS", "") } else { env("MIRIFLAGS", "") })) $RUSTFLAGS=(trim(if profile == "tree-borrows" { "--cfg miri_tree_borrows " + env("RUSTFLAGS", "") } else if profile == "strict-provenance" { "--cfg miri_strict_provenance " + env("RUSTFLAGS", "") } else if profile == "race-coverage" { "--cfg miri_race_coverage " + env("RUSTFLAGS", "") } else { env("RUSTFLAGS", "") })): anvil-impact _ensure-target-dir
+[env("ANVIL_IMPACT_INPUT_DIR", anvil_impact_input_dir)]
+_anvil-miri-test profile package="" test_filter="" example="" child_mode=(if anvil_impact_mode == "off" { "off" } else { "consume" }): anvil-impact
+    {{ just_executable() }} --justfile {{ quote(justfile()) }} --set rust_nightly {{ quote(rust_nightly) }} --set anvil_impact_override {{ child_mode }} {{ if anvil_miri_encoded_rustflags_set == "true" { "_anvil-miri-test-encoded" } else { "_anvil-miri-test-rustflags" } }} {{ quote(profile) }} {{ quote(package) }} {{ quote(test_filter) }} {{ quote(example) }}
+
+[private]
+[no-exit-message]
+_anvil-miri-test-encoded profile package="" test_filter="" example="" profile_cfg=(if profile == "tree-borrows" { "miri_tree_borrows" } else if profile == "strict-provenance" { "miri_strict_provenance" } else if profile == "race-coverage" { "miri_race_coverage" } else { "" }) $CARGO_ENCODED_RUSTFLAGS=(if profile_cfg == "" { anvil_miri_encoded_rustflags } else if anvil_miri_encoded_rustflags == "" { "--cfg\u{1f}" + profile_cfg } else { "--cfg\u{1f}" + profile_cfg + "\u{1f}" + anvil_miri_encoded_rustflags }):
+    {{ just_executable() }} --justfile {{ quote(justfile()) }} --set rust_nightly {{ quote(rust_nightly) }} --set anvil_impact_override {{ anvil_impact_mode }} _anvil-miri-test-run {{ quote(profile) }} {{ quote(package) }} {{ quote(test_filter) }} {{ quote(example) }}
+
+[private]
+[no-exit-message]
+_anvil-miri-test-rustflags profile package="" test_filter="" example="" $RUSTFLAGS=(trim(if profile == "tree-borrows" { "--cfg miri_tree_borrows " + env("RUSTFLAGS", "") } else if profile == "strict-provenance" { "--cfg miri_strict_provenance " + env("RUSTFLAGS", "") } else if profile == "race-coverage" { "--cfg miri_race_coverage " + env("RUSTFLAGS", "") } else { env("RUSTFLAGS", "") })):
+    {{ just_executable() }} --justfile {{ quote(justfile()) }} --set rust_nightly {{ quote(rust_nightly) }} --set anvil_impact_override {{ anvil_impact_mode }} _anvil-miri-test-run {{ quote(profile) }} {{ quote(package) }} {{ quote(test_filter) }} {{ quote(example) }}
+
+[private]
+_anvil-miri-test-run profile package="" test_filter="" example="" selection=(if package == "" { anvil_affected_selection } else { "--package " + quote(package) }) $MIRIFLAGS=(trim(if profile == "tree-borrows" { "-Zmiri-tree-borrows " + env("MIRIFLAGS", "") } else if profile == "strict-provenance" { "-Zmiri-strict-provenance " + env("MIRIFLAGS", "") } else if profile == "race-coverage" { "-Zmiri-many-seeds=" + anvil_miri_race_seed_window + " " + env("MIRIFLAGS", "") } else { env("MIRIFLAGS", "") })): anvil-impact _ensure-target-dir
     {{ if profile == "standard" { "# valid Miri profile" } else if profile == "tree-borrows" { "# valid Miri profile" } else if profile == "strict-provenance" { "# valid Miri profile" } else if profile == "race-coverage" { "# valid Miri profile" } else { error("anvil miri: unknown profile '" + profile + "'") } }}
     {{ if test_filter == "" { "# valid test/example selection" } else if example == "" { "# valid test/example selection" } else { error("anvil-miri: choose exactly one of --test or --example") } }}
     {{ if example == "" { "# valid example package selection" } else if package == "" { error("anvil-miri: --example requires --package to avoid workspace ambiguity") } else { "# valid example package selection" } }}
@@ -223,8 +227,8 @@ _anvil-miri-test profile package="" test_filter="" example="" selection=(if pack
 
 anvil_mutants_diff_dir := env("RUNNER_TEMP", env("AGENT_TEMPDIRECTORY", env("TEMP", env("TMPDIR", "."))))
 anvil_mutants_diff_file := anvil_mutants_diff_dir / ("anvil-mutants-diff-" + just_pid() + ".diff")
-# Comment out campaign commands when impact selected no packages.
-anvil_mutants_diff_skip_prefix := if anvil_impact_mode == "off" { "" } else if trim(read(anvil_impact_input_dir + "/affected.packages")) == "" { "# " } else { "" }
+anvil_mutants_diff_base_arg := if os() == "windows" { "'" + replace(anvil_base_ref, "'", "''") + "'" } else { quote(anvil_base_ref) }
+anvil_mutants_diff_file_arg := if os() == "windows" { "'" + replace(anvil_mutants_diff_file, "'", "''") + "'" } else { quote(anvil_mutants_diff_file) }
 
 anvil_pr_title := env("PR_TITLE", "")
 anvil_pr_title_pattern := '^(?i:feat|fix|chore|docs|refactor|test|build|ci|perf|revert)(?:\([^)]+\))?!?: .+$'
@@ -273,15 +277,35 @@ _anvil-scheduled-advisories: anvil-scheduled-advisories-validate-prereqs \
     anvil-aprz \
     anvil-clippy
 
-# Used by anvil-scheduled-runtime-analysis to run all scheduled runtime analysis checks.
+# Run scheduled runtime analysis with exhaustive inputs only for Miri.
+anvil_miri_exhaustive_rustflags := trim("--cfg anvil_miri_exhaustive " + env("RUSTFLAGS", ""))
+anvil_miri_exhaustive_encoded_rustflags := "--cfg\u{1f}anvil_miri_exhaustive" + if anvil_miri_encoded_rustflags_set == "false" { "" } else if anvil_miri_encoded_rustflags == "" { "" } else { "\u{1f}" + anvil_miri_encoded_rustflags }
 [private]
-_anvil-scheduled-runtime-analysis: anvil-scheduled-runtime-analysis-validate-prereqs \
+[no-exit-message]
+_anvil-scheduled-runtime-analysis: anvil-scheduled-runtime-analysis-validate-prereqs
+    {{ just_executable() }} --justfile {{ quote(justfile()) }} --set rust_nightly {{ quote(rust_nightly) }} {{ if anvil_miri_encoded_rustflags_set == "true" { "_anvil-scheduled-miri-encoded-rustflags" } else { "_anvil-scheduled-miri-rustflags" } }}
+    {{ just_executable() }} --justfile {{ quote(justfile()) }} --set rust_nightly {{ quote(rust_nightly) }} anvil-careful
+    {{ just_executable() }} --justfile {{ quote(justfile()) }} --set rust_nightly {{ quote(rust_nightly) }} anvil-loom
+
+# Run all scheduled Miri profiles with exhaustive adopter inputs.
+[private]
+[no-exit-message]
+[env("RUSTFLAGS", anvil_miri_exhaustive_rustflags)]
+_anvil-scheduled-miri-rustflags:
+    {{ just_executable() }} --justfile {{ quote(justfile()) }} --set rust_nightly {{ quote(rust_nightly) }} _anvil-scheduled-miri-checks
+
+[private]
+[no-exit-message]
+[env("CARGO_ENCODED_RUSTFLAGS", anvil_miri_exhaustive_encoded_rustflags)]
+_anvil-scheduled-miri-encoded-rustflags:
+    {{ just_executable() }} --justfile {{ quote(justfile()) }} --set rust_nightly {{ quote(rust_nightly) }} _anvil-scheduled-miri-checks
+
+[private]
+_anvil-scheduled-miri-checks: \
     anvil-miri \
     anvil-miri-tree-borrows \
     anvil-miri-strict-provenance \
-    anvil-miri-race-coverage \
-    anvil-careful \
-    anvil-loom
+    anvil-miri-race-coverage
 
 # Used by anvil-scheduled-exhaustive to run exhaustive workspace checks.
 [private]

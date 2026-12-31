@@ -142,7 +142,7 @@ runs:
         # cargo-binstall uses GitHub Releases; authenticate its API requests.
         GITHUB_TOKEN: ${{ github.token }}
       run: |
-        $minimum = [version]'1.51.0'
+        $minimum = [version]'1.53.0'
         $installed = if (Get-Command just -ErrorAction SilentlyContinue) {
           [version]((& just --version) -replace '^just\s+', '')
         } else {
@@ -158,7 +158,7 @@ runs:
         }
         $installed = [version]((& just --version) -replace '^just\s+', '')
         if ($installed -lt $minimum) {
-          Write-Error "cargo-anvil requires just >= $minimum for recipe options; found '$installed'. Install with: cargo install --locked --version '>=$minimum' just"
+          Write-Error "cargo-anvil requires just >= $minimum; found '$installed'. Install with: cargo install --locked --version '>=$minimum' just"
           exit 1
         }
 

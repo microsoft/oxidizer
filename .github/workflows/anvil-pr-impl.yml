@@ -414,6 +414,37 @@ jobs:
         shell: pwsh -NoProfile -Command ". '{0}'"
         run: Get-PSDrive -PSProvider FileSystem | Format-Table -AutoSize
 
+  pr-release:
+    name: "Check Group: Release Observations (${{ matrix.os }})"
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [linux, windows, linux-arm, windows-arm]
+    runs-on: ${{ matrix.os == 'linux' && inputs.linux_runner
+      || matrix.os == 'windows' && inputs.windows_runner
+      || matrix.os == 'linux-arm' && inputs.linux_arm_runner
+      || inputs.windows_arm_runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          lfs: true
+          persist-credentials: false
+      - uses: ./.anvil/github/actions/setup
+        with:
+          group: pr-release
+      - name: Observe release checks
+        env:
+          BASE_REF: ${{ inputs.base_ref }}
+          ANVIL_IMPACT: "off"
+        run: just anvil-pr-release
+      - name: Report disk usage
+        if: always()
+        continue-on-error: true
+        shell: pwsh -NoProfile -Command ". '{0}'"
+        run: Get-PSDrive -PSProvider FileSystem | Format-Table -AutoSize
+
   required-checks:
     # This display name is the repository-ruleset context. Keep it stable
     # across pull-request and merge-group callers.
