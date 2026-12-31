@@ -96,7 +96,7 @@ tracing-subscriber = { workspace = true }
 [dev-dependencies]
 ctor = { workspace = true, features = ["proc_macro"] }
 future_assert = { path = "../future_assert" }
-testing_aids = { path = "../testing_aids" }
+testing = { path = "../testing" }
 tick = { path = "../tick", features = ["test-util"] }
 
 # >>> anvil-managed: anvil-lints

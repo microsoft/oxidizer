@@ -33,7 +33,7 @@
 )]
 
 #[cfg(test)]
-testing_aids::init_tracing!();
+testing::init_tracing!();
 
 use std::str::FromStr;
 
