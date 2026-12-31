@@ -156,9 +156,7 @@ macro_rules! define_support {
 /// Declares the `panic_support` module in the consuming test target.
 ///
 /// The module builds a one-worker runtime that ignores task panics. Its
-/// expansion resolves `arty` in the consuming target. The single blocking slot
-/// makes `blocking_join_future_rejects_its_current_pool` contend with its outer
-/// blocking task instead of progressing on spare pool capacity.
+/// expansion resolves `arty` in the consuming target.
 #[macro_export]
 macro_rules! define_panic_support {
     () => {

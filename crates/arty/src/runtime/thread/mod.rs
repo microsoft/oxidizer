@@ -21,10 +21,10 @@ mod shared_pool;
 
 #[doc(inline)]
 pub use attach::Worker;
-pub(crate) use attach::{BlockingSetup, WorkerServices, attach};
+pub(crate) use attach::{WorkerServices, attach};
 #[doc(inline)]
 pub use blocking_task::BlockingTask;
-pub(crate) use blocking_task::as_blocking_task;
+pub(crate) use blocking_task::{BlockingJob, BlockingMonitor, as_blocking_task};
 #[doc(inline)]
 pub use error::Error;
 #[doc(inline)]
@@ -35,4 +35,4 @@ pub use registry::Registry;
 pub use remote_request::RemoteRequest;
 #[doc(inline)]
 pub use remote_task::RemoteTask;
-pub(crate) use shared_pool::{PoolContext, SharedPool};
+pub(crate) use shared_pool::{RuntimePool, SharedPool};

@@ -1,60 +1,40 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::mem::ManuallyDrop;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use arty_executor::{ShutdownCause, TaskCompletion, TaskPanicPayload, discard_task_panic_payload};
 use events_once::{EventLake, PooledSender};
 use thread_aware::{Thread, ThreadAware};
 
-use crate::runtime::worker::asynchronous::LocalWorker;
+use crate::runtime::worker::LocalWorker;
 use crate::runtime::{Shutdown, ShutdownState};
 use crate::task::{JoinError, JoinHandle};
 
-/// Creates result-channel endpoints that share one runtime shutdown state.
-#[derive(Clone, Debug)]
-pub(crate) struct JoinHandlePool {
-    events: EventLake,
-    shutdown: Shutdown,
+thread_local! {
+    /// Per-submitting-thread pool for task result channels, avoiding cross-thread lock contention.
+    static RESULT_EVENTS: EventLake = EventLake::new();
 }
 
-impl JoinHandlePool {
-    pub(crate) fn new(shutdown: Shutdown) -> Self {
-        Self {
-            events: EventLake::new(),
-            shutdown,
-        }
-    }
+fn rent_result_channel<T: Send + 'static>() -> (PooledSender<T>, events_once::PooledReceiver<T>) {
+    RESULT_EVENTS.try_with(EventLake::rent).unwrap_or_else(|_| EventLake::new().rent())
+}
 
-    pub(crate) const fn shutdown(&self) -> &Shutdown {
-        &self.shutdown
-    }
+/// Creates result-channel endpoints that share one runtime shutdown state.
+#[inline] // Callgrind showed that without the hint, every spawn calls this function.
+pub(crate) fn join_channel<R: Send + 'static>(shutdown: &Shutdown) -> (JoinHandle<R>, Sender<R>) {
+    let (tx, rx) = rent_result_channel();
+    (JoinHandle::new(rx), Sender(Some((tx, shutdown.clone()))))
+}
 
-    pub(crate) fn handle<R: Send + 'static>(&self) -> (JoinHandle<R>, Sender<R>) {
-        let (tx, rx) = self.events.rent();
-        (
-            JoinHandle::new(rx, self.shutdown.clone()),
-            Sender {
-                tx: Some(tx),
-                shutdown: self.shutdown.clone(),
-            },
-        )
-    }
-
-    /// Creates endpoints whose result carries the worker that produced it.
-    ///
-    /// The join handle relocates the result from that worker when an Arty
-    /// worker receives it.
-    pub(crate) fn relocating_handle<R: ThreadAware + 'static>(&self) -> (JoinHandle<R>, LocatedSender<R>) {
-        let (tx, rx) = self.events.rent();
-        (
-            JoinHandle::relocating(rx, self.shutdown.clone()),
-            LocatedSender(Sender {
-                tx: Some(tx),
-                shutdown: self.shutdown.clone(),
-            }),
-        )
-    }
+/// Creates endpoints whose result carries the worker that produced it.
+///
+/// The join handle relocates the result from that worker when an Arty
+/// worker receives it.
+pub(crate) fn relocating_join_channel<R: ThreadAware + 'static>(shutdown: &Shutdown) -> (JoinHandle<R>, LocatedSender<R>) {
+    let (tx, rx) = rent_result_channel();
+    (JoinHandle::relocating(rx), LocatedSender(Sender(Some((tx, shutdown.clone())))))
 }
 
 /// A task result and the worker that produced it.
@@ -84,20 +64,40 @@ impl<R: Send + 'static> TaskCompletion<R> for LocatedSender<R> {
     }
 }
 
+/// A task result with the shutdown state of its sender, or the error of the task.
+///
+/// The joiner drops the shutdown state, so its reference count stays on the thread that joins.
+pub(super) type Delivery<R> = Result<(R, Shutdown), JoinError>;
+
 /// Adapts executor completion into Arty's result channel.
 ///
 /// It publishes an executor shutdown cause before it notifies the joiner and
 /// contains failures from result notification or sender disposal.
 #[derive(derive_more::Debug)]
-pub(crate) struct Sender<R: Send + 'static> {
-    #[debug(ignore)]
-    tx: Option<PooledSender<Result<R, JoinError>>>,
-    shutdown: Shutdown,
-}
+pub(crate) struct Sender<R: Send + 'static>(#[debug(ignore)] Option<(PooledSender<Delivery<R>>, Shutdown)>);
 
 impl<R: Send + 'static> Sender<R> {
-    fn publish(mut self, result: Result<R, JoinError>) {
-        let tx = self.tx.take().expect("an Arty result sender publishes at most one result");
+    pub(crate) fn is_shutdown_started(&self) -> bool {
+        matches!(self.shutdown().state(), ShutdownState::Started)
+    }
+
+    fn shutdown(&self) -> &Shutdown {
+        &self
+            .0
+            .as_ref()
+            .expect("a result sender keeps its shutdown state until it publishes")
+            .1
+    }
+
+    #[inline] // Callgrind showed that without the hint, each blocking task calls this function.
+    fn publish(self, result: Result<R, JoinError>) {
+        // The sender is empty after the take, but Callgrind showed that the compiler still calls
+        // its drop glue for each result. `ManuallyDrop` skips that call.
+        let (tx, shutdown) = ManuallyDrop::new(self)
+            .0
+            .take()
+            .expect("an Arty result sender publishes at most one result");
+        let result = result.map(|value| (value, shutdown));
         discard_unwind(|| tx.send(result));
     }
 }
@@ -109,7 +109,7 @@ impl<R: Send + 'static> TaskCompletion<R> for Sender<R> {
 
     fn panicked(self, panic: TaskPanicPayload, cause: Option<ShutdownCause>) {
         if let Some(cause) = cause {
-            self.shutdown.begin(cause);
+            self.shutdown().begin(cause);
         }
         self.publish(Err(JoinError::panicked(panic)));
     }
@@ -122,7 +122,7 @@ impl<R: Send + 'static> TaskCompletion<R> for Sender<R> {
             return;
         }
         // Drop publishes the authoritative shutdown error after the cause is set.
-        self.shutdown.begin(cause);
+        self.shutdown().begin(cause);
     }
 }
 
@@ -136,19 +136,18 @@ pub(crate) fn worker_detached() -> ShutdownCause {
 }
 
 fn is_worker_detached(cause: &ShutdownCause) -> bool {
-    cause.clone().into_error().is_some_and(|error| error.inner().is::<WorkerDetached>())
+    cause.as_error().is_some_and(|error| error.inner().is::<WorkerDetached>())
 }
 
 impl<R: Send + 'static> Drop for Sender<R> {
     fn drop(&mut self) {
-        let Some(tx) = self.tx.take() else {
-            return;
-        };
+        // `publish` skips this drop, so the sender still holds its channel here.
+        let Some((tx, shutdown)) = self.0.take() else { return };
         // A sender drops without a result when a pool drops a blocking function, or
         // when a worker discards a submission. The error records whether the runtime
         // stopped at this moment, so a later shutdown does not change it.
-        let error = match self.shutdown.state() {
-            ShutdownState::Started => JoinError::shutdown(self.shutdown.error()),
+        let error = match shutdown.state() {
+            ShutdownState::Started => JoinError::shutdown(shutdown.error()),
             ShutdownState::Running => JoinError::cancelled(),
         };
         discard_unwind(|| tx.send(Err(error)));
@@ -203,8 +202,7 @@ mod tests {
 
     #[test]
     fn cancelled_sender_publishes_error_and_completed_handle_cannot_be_repolled() {
-        let pool = JoinHandlePool::new(Shutdown::default());
-        let (mut handle, sender) = pool.handle::<u32>();
+        let (mut handle, sender) = join_channel::<u32>(&Shutdown::default());
         let mut context = Context::from_waker(Waker::noop());
         assert!(Pin::new(&mut handle).poll(&mut context).is_pending());
         sender.cancelled(ShutdownCause::default());
@@ -233,8 +231,7 @@ mod tests {
 
     #[test]
     fn completion_delivers_the_result_to_the_handle() {
-        let pool = JoinHandlePool::new(Shutdown::default());
-        let (mut handle, sender) = pool.handle::<u32>();
+        let (mut handle, sender) = join_channel::<u32>(&Shutdown::default());
 
         assert!(Pin::new(&mut handle).poll(&mut Context::from_waker(Waker::noop())).is_pending());
         sender.completed(42);
@@ -244,8 +241,7 @@ mod tests {
 
     #[test]
     fn cancellation_reports_shutdown() {
-        let pool = JoinHandlePool::new(Shutdown::default());
-        let (mut handle, sender) = pool.handle::<u32>();
+        let (mut handle, sender) = join_channel::<u32>(&Shutdown::default());
 
         sender.cancelled(ShutdownCause::default());
 
@@ -257,8 +253,7 @@ mod tests {
 
     #[test]
     fn disconnected_sender_reports_cancellation_while_the_runtime_runs() {
-        let pool = JoinHandlePool::new(Shutdown::default());
-        let (mut handle, sender) = pool.handle::<u32>();
+        let (mut handle, sender) = join_channel::<u32>(&Shutdown::default());
 
         drop(sender);
 
@@ -271,8 +266,7 @@ mod tests {
     #[test]
     fn detached_worker_cancellation_does_not_start_shutdown() {
         let shutdown = Shutdown::default();
-        let pool = JoinHandlePool::new(shutdown.clone());
-        let (handle, sender) = pool.handle::<u32>();
+        let (handle, sender) = join_channel::<u32>(&shutdown);
 
         sender.cancelled(worker_detached());
 
@@ -282,8 +276,7 @@ mod tests {
 
     #[test]
     fn cancellation_preserves_the_executor_shutdown_cause() {
-        let pool = JoinHandlePool::new(Shutdown::default());
-        let (handle, sender) = pool.handle::<u32>();
+        let (handle, sender) = join_channel::<u32>(&Shutdown::default());
         let cause = ShutdownCause::panic(&"task panic");
         let expected = cause.as_error().unwrap().clone();
 
@@ -298,8 +291,7 @@ mod tests {
     #[test]
     fn cancellation_preserves_the_authoritative_runtime_shutdown_cause() {
         let shutdown = Shutdown::default();
-        let pool = JoinHandlePool::new(shutdown.clone());
-        let (handle, sender) = pool.handle::<u32>();
+        let (handle, sender) = join_channel::<u32>(&shutdown);
         let cause = ShutdownCause::panic(&"first task panic");
         let expected = cause.as_error().unwrap().clone();
         shutdown.begin(cause);
@@ -315,8 +307,7 @@ mod tests {
     #[test]
     fn requested_shutdown_remains_authoritative_over_a_later_panic() {
         let shutdown = Shutdown::default();
-        let pool = JoinHandlePool::new(shutdown.clone());
-        let (handle, sender) = pool.handle::<u32>();
+        let (handle, sender) = join_channel::<u32>(&shutdown);
         shutdown.begin(ShutdownCause::default());
 
         sender.cancelled(ShutdownCause::panic(&"later task panic"));
@@ -329,8 +320,7 @@ mod tests {
     #[test]
     fn disconnection_preserves_the_runtime_shutdown_cause() {
         let shutdown = Shutdown::default();
-        let pool = JoinHandlePool::new(shutdown.clone());
-        let (handle, sender) = pool.handle::<u32>();
+        let (handle, sender) = join_channel::<u32>(&shutdown);
         let cause = ShutdownCause::panic(&"task panic");
         let expected = cause.as_error().unwrap().clone();
 
@@ -346,8 +336,7 @@ mod tests {
     #[test]
     fn receiving_a_panic_does_not_start_shutdown() {
         let shutdown = Shutdown::default();
-        let pool = JoinHandlePool::new(shutdown.clone());
-        let (handle, sender) = pool.handle::<u32>();
+        let (handle, sender) = join_channel::<u32>(&shutdown);
 
         sender.panicked(Box::new(42_u32), None);
         let error = handle.join().unwrap_err();
@@ -359,8 +348,7 @@ mod tests {
     #[test]
     fn panic_preserves_the_executor_shutdown_cause_before_joining() {
         let shutdown = Shutdown::default();
-        let pool = JoinHandlePool::new(shutdown.clone());
-        let (handle, sender) = pool.handle::<u32>();
+        let (handle, sender) = join_channel::<u32>(&shutdown);
         let cause = ShutdownCause::panic(&42_u32);
         let expected = cause.as_error().unwrap().clone();
 
@@ -373,13 +361,13 @@ mod tests {
     #[test]
     fn a_located_sender_forwards_panic_causes_and_cancellations() {
         let shutdown = Shutdown::default();
-        let (panicked, sender) = JoinHandlePool::new(shutdown.clone()).relocating_handle::<u32>();
+        let (panicked, sender) = relocating_join_channel::<u32>(&shutdown);
         sender.panicked(Box::new(42_u32), Some(ShutdownCause::default()));
 
         assert!(panicked.join().unwrap_err().is_panic());
         assert_eq!(shutdown.state(), crate::runtime::ShutdownState::Started);
 
-        let (cancelled, sender) = JoinHandlePool::new(Shutdown::default()).relocating_handle::<u32>();
+        let (cancelled, sender) = relocating_join_channel::<u32>(&Shutdown::default());
         sender.cancelled(ShutdownCause::default());
 
         assert!(cancelled.join().unwrap_err().is_shutdown());

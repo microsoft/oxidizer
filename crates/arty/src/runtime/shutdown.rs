@@ -5,11 +5,16 @@ use std::sync::{Arc, OnceLock};
 
 use arty_executor::{ShutdownCause, ShutdownError};
 
+/// Padded to keep the read-mostly shutdown cell off the `Arc` reference-count cache line.
+#[repr(align(128))]
+#[derive(Default)]
+struct PaddedCause(OnceLock<ShutdownCause>);
+
 /// Shared runtime shutdown state.
 #[derive(Clone, Default, derive_more::Debug)]
 pub(crate) struct Shutdown {
     #[debug(ignore)]
-    inner: Arc<OnceLock<ShutdownCause>>,
+    inner: Arc<PaddedCause>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -30,15 +35,16 @@ impl Shutdown {
     /// The first published cause is authoritative. Later requests do not
     /// replace it, including a default cause without an error.
     pub(crate) fn begin(&self, cause: ShutdownCause) -> ShutdownStart {
-        match self.inner.set(cause) {
+        match self.inner.0.set(cause) {
             Ok(()) => ShutdownStart::Started,
             Err(_) => ShutdownStart::AlreadyStarted,
         }
     }
 
     #[must_use]
+    #[inline] // Callgrind showed that without the hint, blocking threads call this function for each task.
     pub(crate) fn state(&self) -> ShutdownState {
-        if self.inner.get().is_some() {
+        if self.inner.0.get().is_some() {
             ShutdownState::Started
         } else {
             ShutdownState::Running
@@ -47,7 +53,7 @@ impl Shutdown {
 
     #[must_use]
     pub(crate) fn cause(&self) -> Option<ShutdownCause> {
-        self.inner.get().cloned()
+        self.inner.0.get().cloned()
     }
 
     #[must_use]

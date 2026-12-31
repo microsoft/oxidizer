@@ -6,19 +6,17 @@
 //! Submission code owns admission decisions. These helpers construct executable
 //! payloads and register futures into an executor task set.
 
-mod blocking;
 mod cleanup;
 mod remote;
 
 use arty_executor::{PanicAction, ShutdownCause, TaskCompletion, TaskPanicPayload, TaskSet};
-pub(crate) use blocking::{BlockingJob, prepare_blocking};
 pub(crate) use cleanup::discard_panicking_drop;
 pub(crate) use remote::RemoteFutureFactory;
 use seismograph_runtime::asynchronous::Task as MonitoringTask;
 use seismograph_runtime::{TaskIdentity, TaskOutcome, TaskProperties};
 
 use crate::runtime::hook::TaskObservers;
-use crate::runtime::worker::asynchronous::LocalWorker;
+use crate::runtime::worker::LocalWorker;
 use crate::task::Context;
 
 pub(crate) fn task_properties(body_size: usize, parent: Option<TaskIdentity>) -> TaskProperties {

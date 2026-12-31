@@ -8,90 +8,11 @@
 
 use std::collections::HashSet;
 use std::error::Error as StdError;
-use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 
 use arty::core::Thread;
 use arty::runtime::hook::TaskPanic;
-use arty::runtime::{Runtime, RuntimeBuilder, ThreadPool};
-use testing::{TEST_TIMEOUT, is_mutation_testing};
-
-#[cfg(test)]
-fn indexed_worker_names(builder: RuntimeBuilder) -> (String, Vec<String>) {
-    let runtime = builder
-        .thread_pool(ThreadPool::new().async_workers(3).max_blocking_threads(4))
-        .build()
-        .unwrap();
-    let names = runtime
-        .scheduler()
-        .block_on(async |cx| {
-            let worker = cx.control().workers().nth(2).unwrap();
-            cx.scheduler()
-                .spawn_at(&worker, cx.scheduler().clone(), |scheduler| async move {
-                    let async_name = thread::current().name().unwrap().to_owned();
-                    let gate = Arc::new((Mutex::new(false), Condvar::new()));
-                    let release = scopeguard::guard(Arc::clone(&gate), |gate| {
-                        *gate.0.lock().unwrap() = true;
-                        gate.1.notify_all();
-                    });
-                    let (started, received) = mpsc::channel();
-                    // Extra queued callbacks cover counter snapshots taken while workers start.
-                    let tasks: Vec<_> = (0..20)
-                        .map(|_| {
-                            let gate = Arc::clone(&gate);
-                            let started = started.clone();
-                            scheduler.spawn_blocking(move || {
-                                started.send(thread::current().name().unwrap().to_owned()).unwrap();
-                                let mut released = gate.0.lock().unwrap();
-                                while !*released {
-                                    released = gate.1.wait(released).unwrap();
-                                }
-                            })
-                        })
-                        .collect();
-                    let mut names: Vec<_> = (0..4)
-                        .map(|_| {
-                            if is_mutation_testing() {
-                                received.recv().unwrap()
-                            } else {
-                                received.recv_timeout(TEST_TIMEOUT).unwrap()
-                            }
-                        })
-                        .collect();
-                    names.sort();
-                    drop(release);
-                    for task in tasks {
-                        task.await.unwrap();
-                    }
-                    (async_name, names)
-                })
-                .await
-                .unwrap()
-        })
-        .unwrap();
-    runtime.stop().unwrap();
-    names
-}
-
-#[test]
-fn default_uses_arty() {
-    let (async_name, blocking_names) = indexed_worker_names(Runtime::builder());
-
-    assert_eq!(async_name, "arty-async-2");
-    assert_eq!(blocking_names[3], "arty-blocking-3");
-}
-
-#[test]
-fn custom_name_is_copied() {
-    let source = String::from("requests");
-    let builder = Runtime::builder().name(&source);
-    drop(source);
-
-    let (async_name, blocking_names) = indexed_worker_names(builder);
-
-    assert_eq!(async_name, "requests-async-2");
-    assert_eq!(blocking_names[3], "requests-blocking-3");
-}
+use arty::runtime::{Runtime, ThreadPool};
 
 fn worker_names(runtime: &Runtime) -> Vec<(String, String)> {
     runtime

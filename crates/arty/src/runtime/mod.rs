@@ -42,6 +42,7 @@
 //!
 //! <img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/seismograph/docs/images/seismograph-monitor.png" alt="Seismograph live monitor connected to an Arty runtime, showing live event rates, connection info, and worker thread activity" />
 
+mod blocking_pool;
 mod bootstrap;
 mod builder;
 pub(crate) mod config;
@@ -70,6 +71,7 @@ pub use control::RuntimeControl;
 pub use error::Error;
 #[doc(inline)]
 pub use handle::Runtime;
+pub(crate) use handle::on_runtime_thread;
 pub(crate) use shutdown::{Shutdown, ShutdownState};
 #[doc(inline)]
 pub use shutdown_cause::ShutdownCause;

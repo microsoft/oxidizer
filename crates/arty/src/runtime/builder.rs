@@ -1,17 +1,15 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use std::any::Any;
-
 use tick::runtime::InactiveClock;
 
-use crate::runtime::config::{PoolChoice, RuntimeConfig, RuntimeName};
+use crate::runtime::bootstrap;
+use crate::runtime::config::{RuntimeConfig, RuntimeName};
 use crate::runtime::error::Error;
 use crate::runtime::handle::Runtime;
 use crate::runtime::hook::{Hook, HookFn, RegisterHook};
 use crate::runtime::policy::MonitorPolicy;
-use crate::runtime::thread::Pool;
-use crate::runtime::{ThreadPool, bootstrap};
+use crate::runtime::thread::{Pool, RuntimePool};
 
 /// Configures a [`Runtime`] before startup.
 ///
@@ -93,15 +91,10 @@ impl RuntimeBuilder {
 
     /// Sets the [`Pool`] that provides the runtime's threads.
     ///
-    /// Defaults to [`ThreadPool`].
+    /// Defaults to [`ThreadPool`](crate::runtime::ThreadPool).
     #[must_use]
-    pub fn thread_pool(mut self, mut pool: impl Pool) -> Self {
-        // The runtime runs the blocking functions of a `ThreadPool` itself, so that
-        // monitoring and wait detection know its threads.
-        self.config.pool = match (&mut pool as &mut dyn Any).downcast_mut::<ThreadPool>() {
-            Some(default) => PoolChoice::Default(std::mem::take(default)),
-            None => PoolChoice::Custom(Box::new(pool)),
-        };
+    pub fn thread_pool(mut self, pool: impl Pool) -> Self {
+        self.config.pool = RuntimePool::from_pool(pool);
         self
     }
 
@@ -150,58 +143,9 @@ impl RuntimeBuilder {
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))] // Test scaffolding is not runtime behavior.
-// Stored monitor configuration and unbuilt pools have no public getters.
+// Stored monitor configuration has no public getter.
 mod tests {
     use super::*;
-    use crate::runtime::thread::{self, BlockingTask, Registry, RemoteRequest, RemoteTask};
-    use crate::runtime::thread_pool::AsyncWorkers;
-
-    /// A pool that starts no worker and runs each blocking function on the calling thread.
-    struct Inline;
-
-    impl Pool for Inline {
-        fn start(&self, _: &Registry) -> Result<(), thread::Error> {
-            Ok(())
-        }
-
-        fn submit_remote(&self, _task: RemoteTask) {}
-
-        fn request_remote(&self, _request: &RemoteRequest<'_>) -> Option<RemoteTask> {
-            None
-        }
-
-        fn execute_blocking(&self, task: BlockingTask) {
-            task.run();
-        }
-    }
-
-    #[test]
-    fn a_thread_pool_keeps_its_settings_for_the_runtime() {
-        let builder = Runtime::builder().thread_pool(ThreadPool::new().async_workers(2).max_blocking_threads(1));
-        assert!(matches!(
-            &builder.config.pool,
-            PoolChoice::Default(pool) if pool.async_worker_count() == AsyncWorkers::Count(2)
-                && pool.blocking_config() == ThreadPool::new().max_blocking_threads(1).blocking_config()
-        ));
-        assert!(!builder.config.monitor_policy.is_enabled());
-    }
-
-    #[test]
-    fn a_later_thread_pool_replaces_an_earlier_one() {
-        let builder = Runtime::builder()
-            .thread_pool(ThreadPool::new().async_workers(1))
-            .thread_pool(ThreadPool::per_processor());
-        assert!(matches!(
-            &builder.config.pool,
-            PoolChoice::Default(pool) if pool.async_worker_count() == AsyncWorkers::PerProcessor
-        ));
-    }
-
-    #[test]
-    fn another_pool_replaces_the_default_one() {
-        let builder = Runtime::builder().thread_pool(Inline);
-        assert!(matches!(builder.config.pool, PoolChoice::Custom(_)));
-    }
 
     #[test]
     fn monitor_policy_replaces_the_default() {

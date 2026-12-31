@@ -68,21 +68,28 @@ Then the runtime drops the pool, even when tasks keep a scheduler. So handles
 that tasks keep do not keep pool threads alive. A pool that owns its threads can
 join them when it is dropped.
 
-If the application registers a `ThreadPool` directly, the runtime runs the
-blocking functions on its own implementation. Its threads appear in monitoring
-from the start, monitoring also lists the functions in its queue, and a blocking
-function that waits for another function of the same pool panics. In a pool that
-the application implements, `BlockingTask::run` records the function in
-monitoring, but only from inside the pool. A thread appears in monitoring when it
-runs its first function, and stays there until it exits. Monitoring does not see
-the queue of the pool. Arty does not detect waits in such a pool, because a wait
-is safe in a pool that runs each function on the calling thread or on a new
-thread.
+When monitoring and runtime-task recording are on, Arty attaches a Seismograph
+blocking-task record to each blocking function before it gives the function to
+the pool. The record shows the spawn, start, and end of the function, whichever
+pool runs it. A function that arrives while recording is off records no events.
+Blocking threads do not appear as workers in monitoring.
+
+`ThreadPool` runs blocking functions on a `vicinal` pool that starts with zero
+blocking threads. The first function starts a thread. Each time the pool queues
+a function, it checks its queue. If other functions stayed queued at these
+checks for 100 ms, the pool adds a thread, up to `max_blocking_threads` (by
+default, the number of available processors). The pool adds no thread between
+submissions. So a blocking function must not wait for another blocking function
+of the same pool. Arty does not detect such a wait, and the wait can block
+forever. Arty provides only minimal configuration for its blocking pool. An application
+that needs more control over how a pool schedules blocking functions can use an
+external crate such as `vicinal`. When the runtime drops `ThreadPool`,
+`ThreadPool` stops the `vicinal` pool and joins its blocking threads.
 
 On Linux, a new thread copies the processor affinity of the thread that creates
-it. So the built-in pool resets the affinity of each of its threads to all
-processors of the process. Otherwise, a pool thread that a pinned async worker
-starts can use only the processor of that worker.
+it. So `ThreadPool` resets the affinity of each new blocking thread to all
+processors of the process. Otherwise, a blocking thread that a pinned async
+worker starts can use only the processor of that worker.
 
 ## Choosing workers and updating state
 

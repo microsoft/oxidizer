@@ -7,7 +7,7 @@ use seismograph_runtime::TaskIdentity;
 use thread_aware::{Thread, ThreadAware};
 
 use crate::runtime::dispatch::{DispatcherClient, WorkerRef};
-use crate::runtime::worker::asynchronous;
+use crate::runtime::worker::LocalWorker;
 use crate::task::Context;
 use crate::task::handle::JoinHandle;
 
@@ -90,7 +90,7 @@ impl Scheduler {
         R: Send + 'static,
     {
         let identity = TaskIdentity::from_location(Location::caller());
-        match asynchronous::LocalWorker::try_spawn(&self.binding.worker, future_factory, identity) {
+        match LocalWorker::try_spawn(&self.binding.worker, future_factory, identity) {
             Ok(join_handle) => join_handle,
             Err(future_factory) => self
                 .dispatcher
@@ -182,9 +182,13 @@ impl Scheduler {
 
     /// Runs a blocking function on the runtime's blocking pool.
     ///
-    /// Use this method for blocking I/O or other calls that can stall an async worker. A panic in
-    /// `body` returns through the [`JoinHandle`] without invoking
-    /// [`TaskPanic`](crate::runtime::hook::TaskPanic) or stopping the runtime.
+    /// Use this method for blocking I/O or other calls that can stall an async worker. Arty
+    /// provides only minimal configuration for its default blocking pool. If you need more control
+    /// over how a pool schedules blocking functions, use an external crate such as `vicinal`. A
+    /// panic in `body` returns through the [`JoinHandle`] without invoking
+    /// [`TaskPanic`](crate::runtime::hook::TaskPanic) or stopping the runtime. On a
+    /// [`ThreadPool`](crate::runtime::ThreadPool), `body` must not wait for another blocking function
+    /// of the same runtime, because the wait can block forever.
     ///
     /// # Examples
     ///
@@ -208,15 +212,9 @@ impl Scheduler {
         B: FnOnce() -> R + Send + 'static,
         R: Send + 'static,
     {
-        self.binding
-            .worker
-            .blocking_worker
-            .spawn_blocking(body, TaskIdentity::from_location(Location::caller()))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn blocking_worker(&self) -> &performables::arc::Arc<crate::runtime::worker::blocking::Worker> {
-        &self.binding.worker.blocking_worker
+        self.dispatcher
+            .core()
+            .spawn_blocking(body, Location::caller(), Some(&self.binding.thread))
     }
 }
 
@@ -288,8 +286,8 @@ mod tests {
         let registered = runtime
             .scheduler()
             .block_on(async |_| {
-                assert!(asynchronous::LocalWorker::is_current());
-                asynchronous::LocalWorker::has_scheduler_context()
+                assert!(LocalWorker::is_current());
+                LocalWorker::with_scheduler(|current| current.is_some())
             })
             .unwrap();
 
@@ -304,10 +302,7 @@ mod tests {
         impl Drop for DropProbe {
             fn drop(&mut self) {
                 self.0
-                    .send((
-                        !asynchronous::LocalWorker::has_scheduler_context(),
-                        asynchronous::LocalWorker::is_current(),
-                    ))
+                    .send((!LocalWorker::with_scheduler(|current| current.is_some()), LocalWorker::is_current()))
                     .unwrap();
             }
         }

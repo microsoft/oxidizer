@@ -21,12 +21,10 @@ use crate::io::{Io, RuntimeDriverHost};
 use crate::runtime::dispatch::DispatcherClient;
 use crate::runtime::hook::HookRegistration;
 use crate::runtime::shutdown::{Shutdown, ShutdownState};
-use crate::runtime::thread::{RemoteRequest, SharedPool};
-use crate::runtime::worker::asynchronous::{CommandReceiver, LocalWorker, Signal, SystemCommand};
+use crate::runtime::thread::RemoteRequest;
+use crate::runtime::worker::{CommandReceiver, LocalWorker, Signal, SystemCommand};
 #[cfg(test)]
-use crate::runtime::worker::asynchronous::{CommandSender, command_channel};
-#[cfg(test)]
-use crate::runtime::worker::blocking;
+use crate::runtime::worker::{CommandSender, command_channel};
 use crate::task::Context;
 
 #[cfg(test)]
@@ -75,7 +73,7 @@ fn suspend_requires_suspend_outcome_and_unexhausted_batch() {
 /// 2. Running: in each cycle, the worker processes a bounded batch of system commands, then a
 ///    bounded batch of task submissions and of tasks from its pool. Then it polls tasks, advances
 ///    timers, and waits.
-/// 3. Shutting down: the worker rejects queued and new submissions, stops blocking work, cancels
+/// 3. Shutting down: the worker rejects queued and new submissions, cancels
 ///    its async tasks and the tasks that its pool keeps for it, and runs final timer callbacks.
 /// 4. Detach: the worker leaves the runtime. Its thread keeps running and can attach again.
 ///
@@ -100,14 +98,11 @@ pub(crate) struct Worker {
     signal: Arc<Signal>,
     // Wakes this worker. The thread pool receives it with each request for work.
     waker: Waker,
-    // Gives this worker the tasks that the runtime places.
-    pool: std::sync::Arc<SharedPool>,
+    monitoring: seismograph_runtime::Runtime,
     // `true` after a `WorkerRun` hook arrived, so the worker leaves its run to enter the new hook.
     run_hooks_changed: Rc<Cell<bool>>,
     _single_threaded: PhantomData<*const ()>,
 }
-
-pub(crate) struct WorkerSignal(pub(crate) Arc<Signal>);
 
 #[derive(Debug)]
 struct ReadyWorkerState {
@@ -127,21 +122,20 @@ impl Worker {
         clippy::too_many_arguments,
         reason = "worker construction wires its independently owned runtime subsystems"
     )]
+    // #[gamma::skip(parameter.default_shadow, tag = "timeout", reason = "Replacing signal disconnects the worker from endpoint wakes, so the worker sleeps forever and tests hang.")]
     pub(crate) fn new(
         commands: CommandReceiver,
         dispatcher: DispatcherClient,
         thread: Thread,
         io: Io,
         clock: InactiveClock,
-        signal: WorkerSignal,
+        signal: Arc<Signal>,
         monitoring: seismograph_runtime::Runtime,
         driver_host: RuntimeDriverHost,
         hook_registrations: Vec<HookRegistration>,
     ) -> Self {
-        let WorkerSignal(signal) = signal;
         let worker_waker = Signal::waker(&signal);
         let waker = worker_waker.clone();
-        let pool = std::sync::Arc::clone(dispatcher.core().pool());
         let shutdown = dispatcher.shutdown().clone();
         let (clock, clock_driver) = clock.activate(worker_waker.clone());
         let cycle_clock = SimpleClock::from(&clock);
@@ -158,7 +152,6 @@ impl Worker {
         let context = Context::new(dispatcher, clock, io, thread);
         let run_hooks_changed = Rc::new(Cell::new(false));
         LocalWorker::install_scheduler(
-            monitoring,
             context.clone(),
             tasks.clone(),
             executor_shutdown,
@@ -179,21 +172,10 @@ impl Worker {
             cycle_clock,
             signal,
             waker,
-            pool,
+            monitoring,
             run_hooks_changed,
             _single_threaded: PhantomData,
         }
-    }
-
-    /// Drives this worker until shutdown reaches it, for tests without a public `Worker`.
-    #[cfg(test)]
-    pub(crate) fn run(&mut self) {
-        self.execute_phase();
-    }
-
-    #[cfg(test)]
-    fn execute_phase(&mut self) {
-        while matches!(self.execute_step(), ControlFlow::Continue(())) {}
     }
 
     /// Returns the base context of this worker.
@@ -231,14 +213,6 @@ impl Worker {
         }
     }
 
-    #[cfg(test)]
-    fn execute_step(&mut self) -> ControlFlow<()> {
-        match self.cycle() {
-            Cycle::Stopped => ControlFlow::Break(()),
-            Cycle::Continue | Cycle::Rewrap => ControlFlow::Continue(()),
-        }
-    }
-
     /// Runs one worker cycle: commands, tasks, timers, I/O drivers, and sleep.
     // Callgrind showed that, as a separate function, the cycle costs about 70 more
     // instructions on every cycle than the same code inlined into the worker loop.
@@ -246,7 +220,6 @@ impl Worker {
     fn cycle(&mut self) -> Cycle {
         let action = self.prepare_cycle();
         // A new `WorkerRun` hook must wrap the next cycles, so the worker leaves its run.
-        // #[gamma::skip(cond.always_false, cond.always_true, cond.negate, tag = "timeout", reason = "A worker that never leaves gets the same request in every later cycle, and a worker that leaves in every cycle never reaches its tasks. Either way it runs no task, so the test run hangs.")]
         match action {
             CycleAction::Rewrap => return Cycle::Rewrap,
             CycleAction::Shutdown => {
@@ -262,7 +235,7 @@ impl Worker {
         };
         let park_in_io = !max_wait.is_zero();
         if park_in_io {
-            LocalWorker::with_monitoring(|runtime| runtime.map(seismograph_runtime::Runtime::thread_parked));
+            self.monitoring.thread_parked();
         }
 
         if RuntimeDriverHost::execute_cycle_current(max_wait).is_err() {
@@ -271,7 +244,7 @@ impl Worker {
         }
 
         if park_in_io {
-            LocalWorker::with_monitoring(|runtime| runtime.map(seismograph_runtime::Runtime::thread_unparked));
+            self.monitoring.thread_unparked();
         } else if let CycleAction::WaitForSignal(deadline) = action {
             self.wait_for_signal(deadline);
         }
@@ -279,17 +252,18 @@ impl Worker {
         Cycle::Continue
     }
 
+    // #[gamma::skip(fn_value.unit, parameter.default_shadow, tag = "timeout", reason = "Without the wait or its deadline, the worker never parks or never wakes for its timer, so tests waiting for either hang.")]
     fn wait_for_signal(&self, deadline: Option<Instant>) {
         let wait = deadline.map(|deadline| self.wait_until(deadline));
         if wait == Some(Duration::ZERO) || self.signal.take_notification() {
             return;
         }
-        LocalWorker::with_monitoring(|runtime| runtime.map(seismograph_runtime::Runtime::thread_parked));
+        self.monitoring.thread_parked();
         match wait {
             Some(timeout) => self.signal.wait(timeout),
             None => self.signal.wait_for_notification(),
         }
-        LocalWorker::with_monitoring(|runtime| runtime.map(seismograph_runtime::Runtime::thread_unparked));
+        self.monitoring.thread_unparked();
     }
 
     fn prepare_cycle(&mut self) -> CycleAction {
@@ -405,23 +379,16 @@ impl Worker {
     ///
     /// The worker asks until the pool has no task for it, or until it took
     /// `JOBS_PER_CYCLE` tasks.
+    // #[gamma::skip(fn_value.one, fn_value.zero, tag = "timeout", reason = "Without draining placed jobs, tasks submitted to this worker never start, so the test run hangs.")]
     fn take_jobs(&self) -> usize {
         let ReadyWorkerState { context, .. } = self
             .state
             .as_ref()
             .expect("the worker takes jobs only after system command processing found it ready");
+        let pool = context.dispatcher().core().pool();
         let request = RemoteRequest::new(context.thread(), &self.waker);
-        let mut taken = 0_usize;
-        while taken < JOBS_PER_CYCLE {
-            let Some(job) = self.pool.request_remote(&request) else {
-                // #[gamma::skip(loop.break_to_continue, tag = "timeout", reason = "Without the break, the worker asks an empty pool forever, so the test run hangs.")]
-                break;
-            };
-            job.start(context, &self.tasks);
-            // #[gamma::skip(stmt.delete_assign, literal.int_decrement, tag = "timeout", reason = "Without the count, a pool that keeps receiving tasks keeps the worker in this loop, so the test run hangs.")]
-            taken = taken.saturating_add(1);
-        }
-        taken
+        // #[gamma::skip(expr.increment, tag = "timeout", reason = "Counting more jobs than the pool gave keeps the worker from waiting, so tests that wait for the worker to park hang.")]
+        pool.drain_remote(&request, JOBS_PER_CYCLE, |job| job.start(context, &self.tasks))
     }
 
     /// Cancels the tasks that wait for this worker in the thread pool, because the worker stops.
@@ -429,10 +396,11 @@ impl Worker {
         let Some(ReadyWorkerState { context, .. }) = &self.state else {
             return;
         };
+        let pool = context.dispatcher().core().pool();
         let request = RemoteRequest::new(context.thread(), &self.waker);
         // Dropping a job cancels its task.
-        // #[gamma::skip(cond.negate, option.is_some_to_is_none, tag = "timeout", reason = "The negated loop asks an empty pool forever, so the test run hangs.")]
-        while self.pool.request_remote(&request).is_some() {}
+        // #[gamma::skip(expr.decrement, tag = "equivalent", reason = "No pool can queue usize::MAX - 1 tasks, so draining usize::MAX or usize::MAX - 1 tasks is identical.")]
+        pool.drain_remote(&request, usize::MAX, drop);
     }
 
     fn process_spawn_commands(&self) -> BatchProgress {
@@ -626,6 +594,19 @@ mod tests {
         }
     }
 
+    impl Worker {
+        fn run(&mut self) {
+            while matches!(self.execute_step(), ControlFlow::Continue(())) {}
+        }
+
+        fn execute_step(&mut self) -> ControlFlow<()> {
+            match self.cycle() {
+                super::Cycle::Stopped => ControlFlow::Break(()),
+                super::Cycle::Continue | super::Cycle::Rewrap => ControlFlow::Continue(()),
+            }
+        }
+    }
+
     #[test]
     fn task_context_relocation_preserves_the_original_clock_storage_for_the_return_trip() {
         use std::sync::Arc as StdArc;
@@ -647,17 +628,7 @@ mod tests {
         let source = builder.build(thread::current().id());
         let destination = thread::spawn(move || builder.build(thread::current().id())).join().unwrap();
         let shutdown = Shutdown::default();
-        let blocking = blocking::Worker::new(
-            blocking::Pool::new(
-                crate::runtime::config::RuntimeName::default(),
-                None,
-                None,
-                crate::runtime::monitoring::LateWorkers::closed(),
-            ),
-            shutdown.clone(),
-            seismograph_runtime::Runtime::disabled(""),
-        );
-        let endpoint = |thread| worker_endpoint(command_channel().0, Waker::noop().clone(), thread, Arc::clone(&blocking));
+        let endpoint = |thread| worker_endpoint(command_channel().0, Waker::noop().clone(), thread);
         let dispatcher = DispatcherClient::new(DispatcherCore::new(
             NonEmpty {
                 head: endpoint(source.clone()),
@@ -686,24 +657,17 @@ mod tests {
     #[test]
     fn executor_shutdown_forwarding_rejects_another_runtime_owner() {
         let (commands, receiver) = command_channel();
-        let blocking = test_blocking_worker();
         let foreign = DispatcherClient::new(DispatcherCore::new(
             NonEmpty::new(worker_endpoint(
                 command_channel().0,
                 Waker::noop().clone(),
                 ThreadBuilder::default().build(thread::current().id()),
-                Arc::clone(&blocking.0),
             )),
             Shutdown::default(),
             Vec::new(),
             None,
         ));
-        let worker = test_worker(
-            (commands, receiver),
-            blocking,
-            ClockControl::new().into(),
-            Arc::new(Signal::default()),
-        );
+        let worker = test_worker((commands, receiver), ClockControl::new().into(), Arc::new(Signal::default()));
         let shutdown = worker_executor(&worker).shutdown();
         LocalWorker::begin_executor_shutdown(&foreign, ShutdownCause::panic(&"foreign runtime shutdown"));
         assert!(!shutdown.is_triggered());
@@ -741,12 +705,7 @@ mod tests {
         }
 
         let (commands, receiver) = command_channel();
-        let worker = test_worker(
-            (commands, receiver),
-            test_blocking_worker(),
-            ClockControl::new().into(),
-            Arc::new(Signal::default()),
-        );
+        let worker = test_worker((commands, receiver), ClockControl::new().into(), Arc::new(Signal::default()));
         let error = worker_context(&worker).io().context::<FailedContext>(|| Ok(())).err().unwrap();
         assert!(error.to_string().contains("round2 driver construction failure"));
         let shutdown = worker_executor(&worker).shutdown();
@@ -762,7 +721,7 @@ mod tests {
     }
 
     #[test]
-    fn same_destination_scheduler_relocation_does_not_clone_a_replacement_blocking_binding() {
+    fn same_destination_scheduler_relocation_does_not_clone_a_replacement_worker_binding() {
         use seismograph::recorder::EventBufferCapacity;
         use seismograph::recorder::event::{EventKind, ObjectId};
         use thread_aware::ThreadAware as _;
@@ -778,15 +737,10 @@ mod tests {
                 }),
         );
         let (commands, receiver) = command_channel();
-        let worker = test_worker(
-            (commands, receiver),
-            test_blocking_worker(),
-            ClockControl::new().into(),
-            Arc::new(Signal::default()),
-        );
+        let worker = test_worker((commands, receiver), ClockControl::new().into(), Arc::new(Signal::default()));
         let context = worker_context(&worker);
         let mut scheduler = context.scheduler().clone();
-        let object = ObjectId::from_ptr(Arc::as_ptr(scheduler.blocking_worker()).cast::<()>());
+        let object = ObjectId::from_ptr(Arc::as_ptr(scheduler.worker()).cast::<()>());
         let count = || {
             seismograph::recorder::current_thread_events()
                 .unwrap()
@@ -802,12 +756,7 @@ mod tests {
     #[test]
     fn same_worker_spawn_registers_directly_without_a_remote_command() {
         let (commands, receiver) = command_channel();
-        let mut worker = test_worker(
-            (commands, receiver),
-            test_blocking_worker(),
-            ClockControl::new().into(),
-            Arc::new(Signal::default()),
-        );
+        let mut worker = test_worker((commands, receiver), ClockControl::new().into(), Arc::new(Signal::default()));
         let mut handle = worker_context(&worker).scheduler().spawn(|_| async { 37_u32 });
         assert!(matches!(
             worker.state.as_ref().unwrap().commands.spawn_receiver().try_recv(),
@@ -833,12 +782,7 @@ mod tests {
         }
 
         let (commands, receiver) = command_channel();
-        let mut worker = test_worker(
-            (commands, receiver),
-            test_blocking_worker(),
-            InactiveClock::new_isolated(),
-            Arc::new(Signal::default()),
-        );
+        let mut worker = test_worker((commands, receiver), InactiveClock::new_isolated(), Arc::new(Signal::default()));
         let clock = worker_context(&worker).clock().clone();
         let waker = Waker::from(Shared::new(TriggerShutdown(worker.shutdown.clone())));
         let duration = Duration::from_millis(1);
@@ -859,12 +803,7 @@ mod tests {
     fn shutdown_published_only_after_clock_driver_advance_hits_the_second_shutdown_check() {
         let (commands, receiver) = command_channel();
         let control = ClockControl::new();
-        let mut worker = test_worker(
-            (commands, receiver),
-            test_blocking_worker(),
-            control.clone().into(),
-            Arc::new(Signal::default()),
-        );
+        let mut worker = test_worker((commands, receiver), control.clone().into(), Arc::new(Signal::default()));
         worker.cycle_clock = control.to_simple_clock();
         assert!(matches!(worker.shutdown.state(), ShutdownState::Running));
         AFTER_CLOCK_ADVANCE.set(Some(worker.shutdown.clone()));
@@ -879,12 +818,7 @@ mod tests {
         let (commands, receiver) = command_channel();
         let control = ClockControl::new();
         let signal = Arc::new(Signal::default());
-        let mut worker = test_worker(
-            (commands, receiver),
-            test_blocking_worker(),
-            control.clone().into(),
-            Arc::clone(&signal),
-        );
+        let mut worker = test_worker((commands, receiver), control.clone().into(), Arc::clone(&signal));
         worker.cycle_clock = control.to_simple_clock();
         while signal.take_notification() {}
         let deadline = worker.cycle_clock.instant() + Duration::from_millis(7);
@@ -900,7 +834,6 @@ mod tests {
         let (commands, receiver) = command_channel();
         let mut worker = test_worker(
             (commands.clone(), receiver),
-            test_blocking_worker(),
             ClockControl::new().into(),
             Arc::new(Signal::default()),
         );
@@ -917,7 +850,6 @@ mod tests {
         let (commands, receiver) = command_channel();
         let mut worker = test_worker(
             (commands.clone(), receiver),
-            test_blocking_worker(),
             ClockControl::new().into(),
             Arc::new(Signal::default()),
         );
@@ -937,12 +869,7 @@ mod tests {
     #[test]
     fn worker_shutdown_preserves_the_runtime_cause_in_the_executor() {
         let (commands, receiver) = command_channel();
-        let mut worker = test_worker(
-            (commands, receiver),
-            test_blocking_worker(),
-            ClockControl::new().into(),
-            Arc::new(Signal::default()),
-        );
+        let mut worker = test_worker((commands, receiver), ClockControl::new().into(), Arc::new(Signal::default()));
         let executor_shutdown = worker_executor(&worker).shutdown();
         worker.shutdown.begin(ShutdownCause::panic(&"worker shutdown cause"));
         worker.begin_shutdown();
@@ -964,12 +891,7 @@ mod tests {
     #[test]
     fn executor_shutdown_publishes_the_same_cause_to_the_runtime() {
         let (commands, receiver) = command_channel();
-        let mut worker = test_worker(
-            (commands, receiver),
-            test_blocking_worker(),
-            ClockControl::new().into(),
-            Arc::new(Signal::default()),
-        );
+        let mut worker = test_worker((commands, receiver), ClockControl::new().into(), Arc::new(Signal::default()));
         worker_executor(&worker)
             .shutdown()
             .trigger(ShutdownCause::panic(&"executor shutdown cause"));
@@ -998,20 +920,15 @@ mod tests {
 
     use super::*;
     use crate::runtime::dispatch::DispatcherCore;
-    use crate::runtime::testing::{JobQueue, QueuePool, blocking_worker, worker_endpoint};
+    use crate::runtime::testing::{JobQueue, QueuePool, worker_endpoint};
+    use crate::runtime::thread::{RuntimePool, SharedPool};
     use crate::task::preparation::RemoteFutureFactory;
-
-    fn test_blocking_worker() -> (Arc<blocking::Worker>, Shutdown) {
-        let shutdown = Shutdown::default();
-        (blocking_worker(shutdown.clone()), shutdown)
-    }
 
     /// Creates a worker whose thread pool keeps the tasks that its dispatcher places in `jobs`.
     fn worker_with_jobs(jobs: &std::sync::Arc<JobQueue>) -> Worker {
-        let pool = std::sync::Arc::new(SharedPool::new(Box::new(QueuePool(std::sync::Arc::clone(jobs)))));
+        let pool = SharedPool::new(RuntimePool::from_pool(QueuePool(std::sync::Arc::clone(jobs))));
         test_worker_with_pool(
             command_channel(),
-            test_blocking_worker(),
             ClockControl::new().into(),
             Arc::new(Signal::default()),
             &seismograph_runtime::Runtime::disabled(""),
@@ -1106,12 +1023,7 @@ mod tests {
     #[test]
     fn a_constructed_worker_uses_the_provided_signal() {
         let signal = Arc::new(Signal::default());
-        let worker = test_worker(
-            command_channel(),
-            test_blocking_worker(),
-            InactiveClock::new_isolated(),
-            Arc::clone(&signal),
-        );
+        let worker = test_worker(command_channel(), InactiveClock::new_isolated(), Arc::clone(&signal));
 
         assert!(Arc::ptr_eq(&worker.signal, &signal));
     }
@@ -1170,49 +1082,33 @@ mod tests {
         }
     }
 
-    fn test_worker(
-        commands: (CommandSender, CommandReceiver),
-        blocking: (Arc<blocking::Worker>, Shutdown),
-        clock: InactiveClock,
-        signal: Arc<Signal>,
-    ) -> Worker {
+    fn test_worker(commands: (CommandSender, CommandReceiver), clock: InactiveClock, signal: Arc<Signal>) -> Worker {
         let monitoring = seismograph_runtime::Runtime::builder("").build();
-        test_worker_with_monitoring(commands, blocking, clock, signal, &monitoring)
+        test_worker_with_monitoring(commands, clock, signal, &monitoring)
     }
 
     fn test_worker_with_monitoring(
         commands: (CommandSender, CommandReceiver),
-        blocking: (Arc<blocking::Worker>, Shutdown),
         clock: InactiveClock,
         signal: Arc<Signal>,
         monitoring: &seismograph_runtime::Runtime,
     ) -> Worker {
-        test_worker_with_pool(
-            commands,
-            blocking,
-            clock,
-            signal,
-            monitoring,
-            std::sync::Arc::new(SharedPool::released()),
-        )
+        test_worker_with_pool(commands, clock, signal, monitoring, SharedPool::released())
     }
 
     fn test_worker_with_pool(
         commands: (CommandSender, CommandReceiver),
-        blocking: (Arc<blocking::Worker>, Shutdown),
         clock: InactiveClock,
         signal: Arc<Signal>,
         monitoring: &seismograph_runtime::Runtime,
-        pool: std::sync::Arc<SharedPool>,
+        pool: SharedPool,
     ) -> Worker {
-        let (blocking_worker, shutdown) = blocking;
         let (command_tx, command_rx) = commands;
         let thread = ThreadBuilder::default().build(thread::current().id());
-        let endpoint =
-            crate::runtime::testing::worker_endpoint(command_tx, Signal::waker(&signal), thread.clone(), Arc::clone(&blocking_worker));
+        let endpoint = crate::runtime::testing::worker_endpoint(command_tx, Signal::waker(&signal), thread.clone());
         let dispatcher = DispatcherClient::new(DispatcherCore::with_pool(
             NonEmpty::new(endpoint),
-            shutdown,
+            Shutdown::default(),
             Vec::new(),
             Some(crate::runtime::monitoring::Monitoring::from_runtime(monitoring.clone())),
             pool,
@@ -1224,14 +1120,16 @@ mod tests {
             crate::io::RuntimeDriverHost::new(&io_runtime, dispatcher.clone(), &thread, Signal::waker(&signal));
         signal.set_driver_waker(driver_waker);
 
-        LocalWorker::attach_for_test();
+        if !LocalWorker::is_current() {
+            LocalWorker::attach();
+        }
         Worker::new(
             command_rx,
             dispatcher,
             thread,
             io,
             clock,
-            WorkerSignal(signal),
+            signal,
             monitoring_worker,
             driver_host,
             Vec::new(),
@@ -1282,12 +1180,7 @@ mod tests {
             let task_observer = Arc::clone(&task_done);
             let timer_observer = Arc::clone(&timer_done);
 
-            let worker = test_worker(
-                (commands.clone(), command_rx),
-                test_blocking_worker(),
-                control.clone().into(),
-                Arc::clone(&signal),
-            );
+            let worker = test_worker((commands.clone(), command_rx), control.clone().into(), Arc::clone(&signal));
             worker.tasks.add_test(async move {
                 task_ready.await.unwrap();
                 task_observer.store(true, Ordering::Relaxed);
@@ -1453,7 +1346,6 @@ mod tests {
         let (commands, command_rx) = command_channel();
         let mut worker = test_worker(
             (commands.clone(), command_rx),
-            test_blocking_worker(),
             InactiveClock::new_isolated(),
             Arc::new(Signal::default()),
         );
@@ -1489,7 +1381,6 @@ mod tests {
         let (commands, command_rx) = command_channel();
         let mut worker = test_worker(
             (commands.clone(), command_rx),
-            test_blocking_worker(),
             InactiveClock::new_isolated(),
             Arc::new(Signal::default()),
         );
@@ -1540,7 +1431,6 @@ mod tests {
         let (commands, command_rx) = command_channel();
         let worker = test_worker(
             (commands.clone(), command_rx),
-            test_blocking_worker(),
             InactiveClock::new_isolated(),
             Arc::new(Signal::default()),
         );
@@ -1568,7 +1458,6 @@ mod tests {
         let (commands, command_rx) = command_channel();
         let mut worker = test_worker(
             (commands.clone(), command_rx),
-            test_blocking_worker(),
             InactiveClock::new_isolated(),
             Arc::new(Signal::default()),
         );
@@ -1611,7 +1500,6 @@ mod tests {
         let (commands, command_rx) = command_channel();
         let mut worker = test_worker(
             (commands.clone(), command_rx),
-            test_blocking_worker(),
             InactiveClock::new_isolated(),
             Arc::new(Signal::default()),
         );
@@ -1630,7 +1518,6 @@ mod tests {
         let (commands, command_rx) = command_channel();
         let mut worker = test_worker(
             (commands.clone(), command_rx),
-            test_blocking_worker(),
             InactiveClock::new_isolated(),
             Arc::new(Signal::default()),
         );
@@ -1644,7 +1531,6 @@ mod tests {
         let (commands, command_rx) = command_channel();
         let mut worker = test_worker(
             (commands.clone(), command_rx),
-            test_blocking_worker(),
             InactiveClock::new_isolated(),
             Arc::new(Signal::default()),
         );
@@ -1712,7 +1598,6 @@ mod tests {
         let (commands, command_rx) = command_channel();
         let mut worker = test_worker_with_monitoring(
             (commands.clone(), command_rx),
-            test_blocking_worker(),
             InactiveClock::new_isolated(),
             Arc::new(Signal::default()),
             &runtime,
@@ -1779,7 +1664,6 @@ mod tests {
             let (commands, command_rx) = command_channel();
             let mut worker = test_worker(
                 (commands.clone(), command_rx),
-                test_blocking_worker(),
                 InactiveClock::new_isolated(),
                 Arc::clone(&worker_signal),
             );
@@ -1827,12 +1711,7 @@ mod tests {
             let (commands, command_rx) = command_channel();
             let signal = Arc::new(Signal::with_wait_observer(wait_entered));
             let worker_waker = Signal::waker(&signal);
-            let mut worker = test_worker(
-                (commands.clone(), command_rx),
-                test_blocking_worker(),
-                InactiveClock::new_isolated(),
-                signal,
-            );
+            let mut worker = test_worker((commands.clone(), command_rx), InactiveClock::new_isolated(), signal);
             let clock = worker_context(&worker).clock().clone();
             worker_ready.send((commands, worker_waker, clock)).unwrap();
             worker.run();
@@ -1872,12 +1751,7 @@ mod tests {
         let control = ClockControl::new();
         let (commands, command_rx) = command_channel();
         let signal = Arc::new(Signal::default());
-        let mut worker = test_worker(
-            (commands, command_rx),
-            test_blocking_worker(),
-            control.clone().into(),
-            Arc::clone(&signal),
-        );
+        let mut worker = test_worker((commands, command_rx), control.clone().into(), Arc::clone(&signal));
         let clock = worker_context(&worker).clock().clone();
         let invoked = Arc::new(AtomicBool::new(false));
         let callback_waker = Waker::from(std::sync::Arc::new(SpawnOnWake {
@@ -1979,12 +1853,7 @@ mod tests {
         let timer_observer = Arc::clone(&timer_done);
         let shutdown = commands.clone();
 
-        let mut worker = test_worker(
-            (commands.clone(), command_rx),
-            test_blocking_worker(),
-            control.clone().into(),
-            Arc::new(Signal::default()),
-        );
+        let mut worker = test_worker((commands.clone(), command_rx), control.clone().into(), Arc::new(Signal::default()));
         worker.tasks.add_test(async move {
             progress.await.unwrap();
             task_observer.store(true, Ordering::Relaxed);
@@ -2016,12 +1885,7 @@ mod tests {
     fn same_worker_child_progresses_without_a_redundant_worker_notification() {
         let (commands, command_rx) = command_channel();
         let signal = Arc::new(Signal::default());
-        let mut worker = test_worker(
-            (commands, command_rx),
-            test_blocking_worker(),
-            InactiveClock::new_isolated(),
-            Arc::clone(&signal),
-        );
+        let mut worker = test_worker((commands, command_rx), InactiveClock::new_isolated(), Arc::clone(&signal));
         let child_ran = Arc::new(AtomicBool::new(false));
         let child_observer = Arc::clone(&child_ran);
         let scheduler = worker_context(&worker).scheduler().clone();
@@ -2045,12 +1909,7 @@ mod tests {
         let (commands, command_rx) = command_channel();
         let signal = Arc::new(Signal::default());
 
-        let mut worker = test_worker(
-            (commands.clone(), command_rx),
-            test_blocking_worker(),
-            InactiveClock::new_isolated(),
-            Arc::clone(&signal),
-        );
+        let mut worker = test_worker((commands.clone(), command_rx), InactiveClock::new_isolated(), Arc::clone(&signal));
         Signal::waker(&signal).wake_by_ref();
         assert!(worker.execute_step().is_continue());
 
@@ -2075,12 +1934,7 @@ mod tests {
     fn a_full_command_batch_gives_the_primary_driver_no_wait_budget_and_skips_signal_wait() {
         let (commands, command_rx) = command_channel();
         let signal = Arc::new(Signal::default());
-        let mut worker = test_worker(
-            (commands.clone(), command_rx),
-            test_blocking_worker(),
-            InactiveClock::new_isolated(),
-            Arc::clone(&signal),
-        );
+        let mut worker = test_worker((commands.clone(), command_rx), InactiveClock::new_isolated(), Arc::clone(&signal));
         let waits = Arc::new(std::sync::Mutex::new(Vec::new()));
         worker_context(&worker)
             .io()
@@ -2131,7 +1985,6 @@ mod tests {
         let (commands, command_rx) = command_channel();
         let mut worker = test_worker(
             (commands.clone(), command_rx),
-            test_blocking_worker(),
             InactiveClock::new_isolated(),
             Arc::new(Signal::default()),
         );
@@ -2171,13 +2024,7 @@ mod tests {
     fn remote_factory_nested_tasks_complete_before_worker_shutdown() {
         let (commands, command_rx) = command_channel();
         let signal = Arc::new(Signal::default());
-        let blocking_worker = test_blocking_worker();
-        let mut worker = test_worker(
-            (commands.clone(), command_rx),
-            (Arc::clone(&blocking_worker.0), blocking_worker.1.clone()),
-            ClockControl::new().into(),
-            Arc::clone(&signal),
-        );
+        let mut worker = test_worker((commands.clone(), command_rx), ClockControl::new().into(), Arc::clone(&signal));
         let completed = Arc::new(AtomicBool::new(false));
         let completion = Arc::clone(&completed);
         let (inner_completed_tx, inner_completed_rx) = Event::boxed();
@@ -2204,7 +2051,7 @@ mod tests {
         assert!(completed.load(Ordering::Relaxed));
         commands.system_sender().send(SystemCommand::Shutdown).unwrap();
         assert!(worker.execute_step().is_break());
-        assert!(blocking_worker.0.is_shutting_down());
+        assert!(matches!(worker.shutdown.state(), ShutdownState::Started));
     }
 
     #[test]
@@ -2217,17 +2064,10 @@ mod tests {
             let worker_signal = Arc::clone(&signal);
 
             let async_worker_thread = thread::spawn(move || {
-                let blocking_worker = test_blocking_worker();
-
-                let mut worker = test_worker(
-                    (worker_commands, command_rx),
-                    (Arc::clone(&blocking_worker.0), blocking_worker.1.clone()),
-                    ClockControl::new().into(),
-                    worker_signal,
-                );
+                let mut worker = test_worker((worker_commands, command_rx), ClockControl::new().into(), worker_signal);
                 worker.run();
 
-                assert!(blocking_worker.0.is_shutting_down());
+                assert!(matches!(worker.shutdown.state(), ShutdownState::Started));
             });
 
             // Signals that the task waiting on the nested task has completed.
@@ -2268,12 +2108,7 @@ mod tests {
         let (spawned_completed_tx, spawned_completed_rx) = Event::boxed();
         let (commands, command_rx) = command_channel();
         let signal = Arc::new(Signal::default());
-        let mut worker = test_worker(
-            (commands.clone(), command_rx),
-            test_blocking_worker(),
-            ClockControl::new().into(),
-            Arc::clone(&signal),
-        );
+        let mut worker = test_worker((commands.clone(), command_rx), ClockControl::new().into(), Arc::clone(&signal));
         worker.tasks.add_test(async move { initial_completed_tx.send(()) });
         commands
             .spawn_sender()
@@ -2308,12 +2143,7 @@ mod tests {
         let worker_signal = Arc::clone(&signal);
 
         let async_worker_thread = thread::spawn(move || {
-            let mut worker = test_worker(
-                (worker_commands, command_rx),
-                test_blocking_worker(),
-                InactiveClock::new_isolated(),
-                worker_signal,
-            );
+            let mut worker = test_worker((worker_commands, command_rx), InactiveClock::new_isolated(), worker_signal);
             worker.run();
         });
 
@@ -2346,7 +2176,6 @@ mod tests {
 
         let mut worker = test_worker(
             (commands.clone(), command_rx),
-            test_blocking_worker(),
             InactiveClock::new_isolated(),
             Arc::new(Signal::default()),
         );
@@ -2364,12 +2193,7 @@ mod tests {
     #[test]
     fn same_worker_stop_skips_a_later_initialized_task() {
         let (commands, command_rx) = command_channel();
-        let mut worker = test_worker(
-            (commands, command_rx),
-            test_blocking_worker(),
-            InactiveClock::new_isolated(),
-            Arc::new(Signal::default()),
-        );
+        let mut worker = test_worker((commands, command_rx), InactiveClock::new_isolated(), Arc::new(Signal::default()));
         let control = worker_context(&worker).control().clone();
         let invoked = Arc::new(AtomicBool::new(false));
         let invoked_by_task = Arc::clone(&invoked);
@@ -2388,12 +2212,7 @@ mod tests {
     #[test]
     fn repeated_shutdown_cleanup_is_idempotent() {
         let (commands, command_rx) = command_channel();
-        let mut worker = test_worker(
-            (commands, command_rx),
-            test_blocking_worker(),
-            InactiveClock::new_isolated(),
-            Arc::new(Signal::default()),
-        );
+        let mut worker = test_worker((commands, command_rx), InactiveClock::new_isolated(), Arc::new(Signal::default()));
 
         worker.begin_shutdown();
         worker.begin_shutdown();
@@ -2412,7 +2231,6 @@ mod tests {
         let (commands, command_rx) = command_channel();
         let mut worker = test_worker(
             (commands.clone(), command_rx),
-            test_blocking_worker(),
             InactiveClock::new_isolated(),
             Arc::new(Signal::default()),
         );
@@ -2445,7 +2263,6 @@ mod tests {
         let invoked = Arc::new(AtomicUsize::new(0));
         let mut worker = test_worker(
             (commands.clone(), command_rx),
-            test_blocking_worker(),
             InactiveClock::new_isolated(),
             Arc::new(Signal::default()),
         );
@@ -2477,7 +2294,6 @@ mod tests {
         let (commands, command_rx) = command_channel();
         let mut worker = test_worker(
             (commands.clone(), command_rx),
-            test_blocking_worker(),
             InactiveClock::new_isolated(),
             Arc::new(Signal::default()),
         );
@@ -2515,15 +2331,10 @@ mod tests {
     #[test]
     fn dropping_worker_without_run_cleans_up_safely() {
         let commands = command_channel();
-        let blocking_worker = test_blocking_worker();
-        let worker = test_worker(
-            commands,
-            (Arc::clone(&blocking_worker.0), blocking_worker.1.clone()),
-            InactiveClock::new_isolated(),
-            Arc::new(Signal::default()),
-        );
+        let worker = test_worker(commands, InactiveClock::new_isolated(), Arc::new(Signal::default()));
         let executor_shutdown = worker_executor(&worker).shutdown();
         assert!(LocalWorker::try_with_driver_host(|_| ()).is_some());
+        let shutdown = worker.shutdown.clone();
 
         drop(worker);
 
@@ -2538,20 +2349,14 @@ mod tests {
         assert!(scheduler_cleared);
         assert!(driver_host_cleared);
         assert!(executor_shutdown.is_triggered());
-        assert!(blocking_worker.0.is_shutting_down());
+        assert!(matches!(shutdown.state(), ShutdownState::Started));
     }
 
     #[test]
     fn explicit_executor_shutdown_completes_worker_shutdown() {
         let (commands, command_rx) = command_channel();
-        let blocking_worker = test_blocking_worker();
         let signal = Arc::new(Signal::default());
-        let mut worker = test_worker(
-            (commands.clone(), command_rx),
-            (Arc::clone(&blocking_worker.0), blocking_worker.1.clone()),
-            InactiveClock::new_isolated(),
-            Arc::clone(&signal),
-        );
+        let mut worker = test_worker((commands.clone(), command_rx), InactiveClock::new_isolated(), Arc::clone(&signal));
         Signal::waker(&signal).wake_by_ref();
         assert!(worker.execute_step().is_continue());
         worker_executor(&worker).shutdown().trigger(ShutdownCause::default());
@@ -2560,7 +2365,7 @@ mod tests {
 
         assert!(outcome.is_break());
         assert!(worker_is_shutdown(&worker));
-        assert!(blocking_worker.0.is_shutting_down());
+        assert!(matches!(worker.shutdown.state(), ShutdownState::Started));
         assert!(worker.process_system_commands().is_none());
         assert_eq!(worker.process_spawn_commands(), BatchProgress::Drained);
         drop(commands);
@@ -2590,13 +2395,7 @@ mod tests {
         let runtime = seismograph_runtime::Runtime::builder("signal-waits").build();
         let (wait_started, wait_entered) = mpsc::channel();
         let signal = Arc::new(Signal::with_wait_observer(wait_started));
-        let worker = test_worker_with_monitoring(
-            command_channel(),
-            test_blocking_worker(),
-            ClockControl::new().into(),
-            Arc::clone(&signal),
-            &runtime,
-        );
+        let worker = test_worker_with_monitoring(command_channel(), ClockControl::new().into(), Arc::clone(&signal), &runtime);
         Signal::waker(&signal).wake_by_ref();
         worker.wait_for_signal(None);
         worker.wait_for_signal(Some(worker.cycle_clock.instant()));
