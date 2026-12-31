@@ -20,10 +20,10 @@ Every file in `crates/<crate>/benches/` should be prefixed with either:
 * An abbreviated form of the full package name (e.g.
   `foo_bar_baz/benches/fbb_something.rs`).
 
-For packages that follow the `_impl` crate split pattern (see
-[`docs/impl-crate-split.md`](impl-crate-split.md)), the `_impl` suffix is
-omitted from the benchmark file prefix (e.g. `nm_impl/benches/nm_observe.rs`,
-not `nm_impl_observe.rs`).
+For packages that follow the `_impl` crate split pattern (a facade package
+that re-exports an `_impl` package, such as `fetch_winhttp` and
+`fetch_winhttp_impl`), the `_impl` suffix is omitted from the benchmark file
+prefix (e.g. `foo_impl/benches/foo_observe.rs`, not `foo_impl_observe.rs`).
 
 The crate-name prefix prevents collisions when the resulting bench binaries
 land in the shared `target/.../deps/` directory.

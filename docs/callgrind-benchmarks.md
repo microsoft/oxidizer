@@ -7,8 +7,7 @@ what they are: each scenario runs once under [Valgrind][valgrind]'s
 [Callgrind][callgrind] CPU simulator (driven by the [Gungraun][gungraun]
 harness), which executes the benchmark on a *simulated* microarchitecture
 and reports instructions executed and simulated cache hits at each level.
-The file suffix is `_cg` (short for Callgrind) and the just recipe is
-`bench-cg`.
+The file suffix is `_cg` (short for Callgrind).
 
 The headline measurement is the **instruction count**, but the cache
 simulation (L1 / LL / RAM hits) and the Callgrind-derived "estimated
@@ -150,7 +149,8 @@ Each Gungraun bench lives alongside the Criterion benches in its crate:
 crates/<crate>/benches/<crate>_<name>_cg.rs
 ```
 
-The `_cg.rs` filename suffix is required for `just bench-cg` discovery. Use
+The `_cg.rs` filename suffix marks the file as a Callgrind benchmark and
+pairs it with its Criterion counterpart (see [`docs/naming.md`](naming.md)). Use
 a crate-name prefix on the file name (e.g. `nm_observe_cg.rs`,
 `fast_time_clock_cg.rs`) so the resulting bench binary does not collide
 with binaries from other crates in the shared `target/.../deps/` directory.
@@ -297,10 +297,10 @@ WSL on Windows).
 Because each scenario runs once on a simulated CPU rather than wall-clock
 time on the real machine, results are deterministic run-to-run and are
 **unaffected by other load on the machine**. It is therefore safe to run
-`just bench-cg` (or `just package=foo bench-cg`) on a shared workstation
-at any time, including as a quick smoke test of a newly added Callgrind
-benchmark. This is the headline difference from `just bench`, whose
-wall-clock numbers should not be acted on when the machine is contended.
+Callgrind benchmarks on a shared workstation at any time, including as a
+quick smoke test of a newly added Callgrind benchmark. This is the headline
+difference from Criterion benchmarks, whose wall-clock numbers should not be
+acted on when the machine is contended.
 
 Install once:
 
@@ -315,30 +315,33 @@ strict string equality on the version and any drift surfaces as a
 `VersionMismatch` runtime error. The setup recipe derives the required version
 from that workspace dependency.
 
-Then:
+Then run the benchmarks with `cargo bench`. Pass `--all-features`, because
+some benchmark targets declare `required-features` and are rejected
+without them:
 
 ```bash
 # Run all Callgrind benchmarks across the workspace.
-just bench-cg
+cargo bench --workspace --all-features --bench '*_cg'
 
 # Scope to a single package.
-just package=foo bench-cg
+cargo bench -p foo --all-features --bench '*_cg'
 
 # Run a specific bench file by name.
-just bench-cg foo_observe_cg
+cargo bench -p foo --all-features --bench foo_observe_cg
 ```
 
-On Windows, run the recipe via WSL from the repo root (WSL inherits the
+On Windows, run the command via WSL from the repo root (WSL inherits the
 caller's working directory):
 
 ```powershell
-wsl -e bash -l -c "just bench-cg"
+wsl -e bash -l -c "cargo bench -p foo --all-features --bench '*_cg'"
 ```
 
-The recipe enumerates every `crates/*/benches/*_cg.rs` file and runs
-each via `cargo bench -p <crate> --bench <name>`. Subsequent runs automatically
-compare against the previous run's baseline in `target/gungraun/` and exit
-non-zero if any regression is detected.
+Each run stores its results in `target/gungraun/`, and the next run of the
+same benchmark reports the change against them. Without configured limits,
+Gungraun reports these changes but does not fail the run, however large the
+regression. To fail the run on a regression, pass limits to the runner, for
+example `-- --callgrind-limits='ir=5%'`.
 
 ## Interpreting results
 
@@ -422,13 +425,15 @@ adversarial Callgrind scenario actually costs in cycles.
 
 ### Regression handling
 
-Gungraun's auto-diff exits non-zero on any regression, however small. This
-is a **trip wire**, not a verdict: a regression may be intentional (a new
+Gungraun compares each run with the previous one, and fails the run when a
+change exceeds the configured limits (see [Running](#running)). Treat this
+as a **trip wire**, not a verdict: a regression may be intentional (a new
 feature that costs cycles), benign (a layout change in an unrelated type),
 or a genuine bug. The pattern is:
 
-1. Run `just bench-cg` locally before opening a PR. If there is a
-   regression, decide whether to accept it.
+1. Run the affected Callgrind benchmarks on `main`, then on your branch,
+   and compare the instruction counts. If there is a regression, decide
+   whether to accept it.
 2. If the regression is intentional, mention it in the PR description with
    the before/after numbers and the rationale.
 3. If unintentional, fix it before merging.
