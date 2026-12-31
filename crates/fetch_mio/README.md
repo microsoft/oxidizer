@@ -72,12 +72,12 @@ See the [`fetch_mio_http_loopback` example][__link6] for a complete setup.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/fetch_mio">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbeuscNYKJNLgbBPyHw4CaMYobn95kIoaiqBcbKu4LpNN59i1hZIGCaWZldGNoX21pb2UwLjEuMA
- [__link0]: https://docs.rs/fetch_mio/0.1.0/fetch_mio/?search=MioConnector
- [__link1]: https://docs.rs/fetch_mio/0.1.0/fetch_mio/?search=MioStream
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbeuscNYKJNLgbBPyHw4CaMYobn95kIoaiqBcbKu4LpNN59i1hZIGCaWZldGNoX21pb2UwLjEuMQ
+ [__link0]: https://docs.rs/fetch_mio/0.1.1/fetch_mio/?search=MioConnector
+ [__link1]: https://docs.rs/fetch_mio/0.1.1/fetch_mio/?search=MioStream
  [__link2]: https://docs.rs/fetch_hyper/latest/fetch_hyper/
- [__link3]: https://docs.rs/fetch_mio/0.1.0/fetch_mio/?search=MioConnectorOptions
- [__link4]: https://docs.rs/fetch_mio/0.1.0/fetch_mio/?search=MioStream
+ [__link3]: https://docs.rs/fetch_mio/0.1.1/fetch_mio/?search=MioConnectorOptions
+ [__link4]: https://docs.rs/fetch_mio/0.1.1/fetch_mio/?search=MioStream
  [__link5]: https://docs.rs/fetch_hyper/latest/fetch_hyper/struct.HyperTransportBuilder.html
  [__link6]: https://github.com/microsoft/oxidizer/blob/main/crates/fetch_mio/examples/fetch_mio_http_loopback.rs
  [__link7]: https://docs.rs/fetch_options/latest/fetch_options/struct.TransportOptions.html
