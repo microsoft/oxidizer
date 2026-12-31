@@ -17,6 +17,9 @@
 //!   (spawning) and a [`tick::Clock`] (sleeping).
 //! - With the `azure-identity` feature, `Runtime` also implements
 //!   `azure_identity::Executor`, running credential commands on the spawner.
+//!   Each command runs in its own process tree container. The processes still
+//!   in the container stop when the command exits. Dropping the future that
+//!   runs the command requests asynchronous cleanup of the container.
 //!
 //! # Example
 //!
@@ -36,6 +39,8 @@
 //! # let _ = install_runtime;
 //! ```
 
+#[cfg(any(test, feature = "azure-identity"))]
+mod executor;
 mod runtime;
 
 pub use runtime::Runtime;
