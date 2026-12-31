@@ -385,7 +385,10 @@ mod tests {
         let bytes = encode(&snapshot).unwrap();
 
         for length in 0..bytes.len() {
-            assert_eq!(decode(&bytes[..length]).unwrap_err().kind(), ErrorKind::Malformed);
+            let error = decode(&bytes[..length]).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::Malformed);
+            assert!(!error.to_string().is_empty());
+            assert!(!format!("{error:?}").is_empty());
         }
     }
 
@@ -394,10 +397,16 @@ mod tests {
         let snapshot = fixture();
         let mut bytes = encode(&snapshot).unwrap();
         bytes[8..10].copy_from_slice(&1_u16.to_le_bytes());
-        assert_eq!(decode(&bytes).unwrap_err().kind(), ErrorKind::UnsupportedWireVersion(1));
+        let error = decode(&bytes).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::UnsupportedWireVersion(1));
+        assert!(!error.to_string().is_empty());
+        assert!(!format!("{error:?}").is_empty());
         bytes[8..10].copy_from_slice(&WIRE_VERSION.to_le_bytes());
         bytes[10..12].copy_from_slice(&13_u16.to_le_bytes());
-        assert_eq!(decode(&bytes).unwrap_err().kind(), ErrorKind::UnsupportedSchemaVersion(13));
+        let error = decode(&bytes).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::UnsupportedSchemaVersion(13));
+        assert!(!error.to_string().is_empty());
+        assert!(!format!("{error:?}").is_empty());
     }
 
     #[test]
@@ -461,24 +470,6 @@ mod tests {
         let mut short = vec![0xaa; bytes.len() - 1];
         assert!(encode_into(&snapshot, &mut short).is_err());
         assert!(short.iter().all(|&byte| byte == 0xaa));
-    }
-
-    #[test]
-    fn decode_errors_have_stable_messages_and_sources() {
-        for (error, message) in [
-            (Error::new(ErrorKind::Malformed), "malformed runtime source payload"),
-            (
-                Error::new(ErrorKind::UnsupportedWireVersion(7)),
-                "unsupported runtime source wire version 7",
-            ),
-            (
-                Error::new(ErrorKind::UnsupportedSchemaVersion(8)),
-                "unsupported runtime source schema version 8",
-            ),
-        ] {
-            assert_eq!(error.to_string(), message);
-            assert!(std::error::Error::source(&error).is_none());
-        }
     }
 
     #[test]

@@ -5,6 +5,7 @@
 
 use quote::quote;
 use syn::parse_quote;
+use testing::render_expansion;
 use thread_aware_macros_impl::derive_thread_aware;
 
 #[test]
@@ -16,8 +17,11 @@ fn tuple_struct_skip_is_not_relocated() {
         &parse_quote!(::thread_aware),
     );
     syn::parse2::<syn::File>(output.clone()).unwrap();
+    // The snapshot intentionally covers which fields the expansion relocates without
+    // depending on token spacing. Generated identifiers and formatting are not public API
+    // guarantees.
+    insta::assert_snapshot!(render_expansion(&output));
     let text = output.to_string();
-    assert_eq!(text.matches(":: ThreadAware :: relocate").count(), 1);
     assert!(!text.contains("self . 0"));
     assert!(text.contains("self . 1"));
     assert!(!text.contains(&quote!(T: ::thread_aware::ThreadAware).to_string()));
@@ -52,7 +56,9 @@ fn skip_and_enum_arms() {
         assert!(text.contains(&expected.to_string()), "{expected}");
     }
     assert!(!text.contains(&quote!(U: ::thread_aware::ThreadAware).to_string()));
-    assert_eq!(text.matches(":: ThreadAware :: relocate").count(), 2);
+    // The snapshot intentionally records the generated relocation arms as formatted Rust.
+    // Private identifier spellings and formatting are not public API guarantees.
+    insta::assert_snapshot!(render_expansion(&output));
 }
 
 #[test]

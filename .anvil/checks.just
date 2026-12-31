@@ -155,6 +155,7 @@ anvil-msrv-test: anvil-msrv-test-validate-prereqs anvil-impact
     cargo each {{ anvil_msrv_selection }} --once -- cargo '+{workspace-rust-version}' test '{cargo-specs}' --tests --locked
 
 # Mutation-test code changed from the selected base branch.
+# Exclude standalone Cargo scripts before Gamma validates workspace source paths.
 anvil-mutants-diff: anvil-mutants-diff-validate-prereqs anvil-impact && _anvil-mutants-diff-run
 
 # Just evaluates parameter defaults before a recipe's prerequisites.
@@ -164,7 +165,7 @@ anvil-mutants-diff: anvil-mutants-diff-validate-prereqs anvil-impact && _anvil-m
 [private]
 _anvil-mutants-diff-run \
     skip_prefix=(if anvil_impact_mode == "off" { "" } else if trim(read(anvil_impact_input_dir + "/affected.packages")) == "" { "# " } else { "" }):
-    {{ skip_prefix }}git diff --src-prefix=a/ --dst-prefix=b/ {{ anvil_mutants_diff_base_arg }} --output={{ anvil_mutants_diff_file_arg }} -- . ":(exclude)scripts/publish-gh-release.rs" ":(exclude)crates/*/scripts/*.rs"
+    {{ skip_prefix }}git diff --src-prefix=a/ --dst-prefix=b/ {{ anvil_mutants_diff_base_arg }} --output={{ anvil_mutants_diff_file_arg }} -- . ":(exclude)scripts/*.rs" ":(exclude)crates/*/scripts/*.rs"
     {{ skip_prefix }}cargo {{ anvil_stable_toolchain_arg }} gamma run --workspace --in-diff {{ anvil_mutants_diff_file_arg }} --min-score 100 --max-flaky 0 --update-hints {{ if env("GITHUB_ACTIONS", "") == "true" { "--artifact-dir target/cargo-gamma" } else { "" } }}
     {{ skip_prefix }}rm {{ anvil_mutants_diff_file_arg }}
 
@@ -176,11 +177,15 @@ anvil-mutants-full: anvil-mutants-full-validate-prereqs
 anvil-pr-title: anvil-pr-title-validate-prereqs
     {{ if anvil_pr_title == "" { "echo " + quote("anvil-pr-title: PR_TITLE env var is unset or empty; skipping title validation") } else if anvil_pr_title =~ anvil_pr_title_pattern { "# PR title matches the accepted Conventional Commits subset" } else { error(anvil_pr_title_error) } }}
 
+# Generate or check the unpublished testing helper with its registry-free template.
+_anvil-testing-readme mode: anvil-readme-check-validate-prereqs
+    cargo {{ anvil_stable_toolchain_arg }} doc2readme --manifest-path crates/testing/Cargo.toml --lib --out crates/testing/README.md --template crates/testing/README.j2 {{ if mode == "check" { "--check" } else if mode == "generate" { "" } else { error("invalid README mode '" + mode + "'; expected 'generate' or 'check'") } }}
+
 # Check crate READMEs or regenerate them with --fix.
 [arg("fix", long, value="true")]
-anvil-readme fix="false": (_anvil-readme if fix == "true" { "generate" } else { "check" })
+anvil-readme fix="false": (_anvil-readme if fix == "true" { "generate" } else { "check" }) (_anvil-testing-readme if fix == "true" { "generate" } else { "check" })
 # Verify generated crate READMEs are current.
-anvil-readme-check: (_anvil-readme "check")
+anvil-readme-check: (_anvil-readme "check") (_anvil-testing-readme "check")
 
 anvil_release_candidates_file := "target/anvil/release-candidates-" + just_pid() + ".json"
 

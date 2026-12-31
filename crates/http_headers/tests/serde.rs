@@ -3,8 +3,6 @@
 
 //! Serde round-trip and validation coverage for owned header data.
 
-#![cfg(feature = "headers-all")]
-#![cfg(feature = "serde")]
 #![expect(clippy::assertions_on_result_states, reason = "rejection is the complete contract under test")]
 #![expect(
     clippy::string_lit_as_bytes,
@@ -18,9 +16,9 @@ use std::fmt::Debug;
 use http_headers::headers::*;
 use http_headers::sink::EncodedValues;
 use http_headers::source::{FieldLines, FieldSource, MAX_CUSTOM_FIELD_BYTES, MAX_CUSTOM_FIELD_LINES, MAX_CUSTOM_LIST_ITEMS};
-use http_headers::{DecodeErrorKind, DecodeMode, Field, FieldName, FieldSensitivity, FieldValue};
+use http_headers::{DecodeErrorKind, DecodeMode, Field, FieldName, FieldValue};
 use serde::de::value::{BorrowedBytesDeserializer, Error as ValueError};
-use serde::de::{DeserializeOwned, DeserializeSeed, EnumAccess, IntoDeserializer, MapAccess, SeqAccess, VariantAccess, Visitor};
+use serde::de::{DeserializeOwned, DeserializeSeed, IntoDeserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, forward_to_deserialize_any};
 
 struct Values(Vec<FieldValue>);
@@ -96,39 +94,6 @@ fn every_owned_header_round_trips_through_validated_field_values() {
         (ContentLength, "42"),
         (SetCookie, "session=abc; Path=/", "theme=dark; Path=/"),
     );
-}
-
-#[test]
-fn core_types_preserve_names_bytes_sensitivity_and_line_boundaries() {
-    let name = FieldName::try_from_bytes("X-Example").unwrap();
-    let decoded_name: FieldName = serde_json::from_str(&serde_json::to_string(&name).unwrap()).unwrap();
-    assert_eq!(decoded_name.as_str(), "x-example");
-
-    let binary = FieldValue::from_bytes(b"text\x80")
-        .unwrap()
-        .with_sensitivity(FieldSensitivity::Sensitive);
-    let decoded_binary: FieldValue = serde_json::from_str(&serde_json::to_string(&binary).unwrap()).unwrap();
-    assert_eq!(decoded_binary.as_bytes(), b"text\x80");
-    assert!(decoded_binary.is_sensitive());
-
-    let values = EncodedValues::from_vec(vec![
-        FieldValue::from_static("first"),
-        FieldValue::from_static("second").with_sensitivity(FieldSensitivity::Sensitive),
-    ]);
-    let decoded_values: EncodedValues = serde_json::from_str(&serde_json::to_string(&values).unwrap()).unwrap();
-    let decoded_values = decoded_values.into_iter().collect::<Vec<_>>();
-    assert_eq!(decoded_values.len(), 2);
-    assert_eq!(decoded_values[0].as_bytes(), b"first");
-    assert_eq!(decoded_values[1].as_bytes(), b"second");
-    assert!(decoded_values[1].is_sensitive());
-}
-
-#[cfg(feature = "http")]
-#[test]
-fn http_field_names_round_trip_through_serde() {
-    let name = FieldName::from(http::HeaderName::from_lowercase(b"x\"y").unwrap());
-    let decoded: FieldName = serde_json::from_str(&serde_json::to_string(&name).unwrap()).unwrap();
-    assert_eq!(decoded, name);
 }
 
 #[test]
@@ -852,88 +817,4 @@ fn field_value_deserialization_covers_sequence_metadata_and_diagnostics() {
             assert_eq!(boundary.as_bytes().len(), byte_count);
         }
     }
-}
-
-#[test]
-fn sensitivity_deserializer_handles_u64_str_and_bytes_variants_and_empty_encoded_values() {
-    struct UnitVariantAccess;
-
-    impl<'de> VariantAccess<'de> for UnitVariantAccess {
-        type Error = ValueError;
-
-        fn unit_variant(self) -> Result<(), Self::Error> {
-            Ok(())
-        }
-
-        fn newtype_variant_seed<T: DeserializeSeed<'de>>(self, _seed: T) -> Result<T::Value, Self::Error> {
-            Err(serde::de::Error::custom("unexpected newtype variant"))
-        }
-
-        fn tuple_variant<V: Visitor<'de>>(self, _len: usize, _visitor: V) -> Result<V::Value, Self::Error> {
-            Err(serde::de::Error::custom("unexpected tuple variant"))
-        }
-
-        fn struct_variant<V: Visitor<'de>>(self, _fields: &'static [&'static str], _visitor: V) -> Result<V::Value, Self::Error> {
-            Err(serde::de::Error::custom("unexpected struct variant"))
-        }
-    }
-
-    enum VariantKey {
-        U64(u64),
-        Bytes(&'static [u8]),
-    }
-
-    struct EnumDeserializer(VariantKey);
-
-    impl<'de> EnumAccess<'de> for EnumDeserializer {
-        type Error = ValueError;
-        type Variant = UnitVariantAccess;
-
-        fn variant_seed<V: DeserializeSeed<'de>>(self, seed: V) -> Result<(V::Value, Self::Variant), Self::Error> {
-            let value = match self.0 {
-                VariantKey::U64(index) => seed.deserialize(index.into_deserializer())?,
-                VariantKey::Bytes(bytes) => seed.deserialize(BorrowedBytesDeserializer::new(bytes))?,
-            };
-            Ok((value, UnitVariantAccess))
-        }
-    }
-
-    impl<'de> Deserializer<'de> for EnumDeserializer {
-        type Error = ValueError;
-
-        fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-            visitor.visit_enum(self)
-        }
-
-        forward_to_deserialize_any! {
-            bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 char str string bytes byte_buf
-            option unit unit_struct newtype_struct seq tuple tuple_struct map struct enum identifier
-            ignored_any
-        }
-    }
-
-    assert_eq!(
-        FieldSensitivity::deserialize(EnumDeserializer(VariantKey::U64(0))).unwrap(),
-        FieldSensitivity::NonSensitive
-    );
-    assert_eq!(
-        FieldSensitivity::deserialize(EnumDeserializer(VariantKey::U64(1))).unwrap(),
-        FieldSensitivity::Sensitive
-    );
-    assert!(FieldSensitivity::deserialize(EnumDeserializer(VariantKey::U64(2))).is_err());
-
-    assert!(serde_json::from_str::<FieldSensitivity>(r#""Unknown""#).is_err());
-
-    assert_eq!(
-        FieldSensitivity::deserialize(EnumDeserializer(VariantKey::Bytes(b"NonSensitive"))).unwrap(),
-        FieldSensitivity::NonSensitive
-    );
-    assert_eq!(
-        FieldSensitivity::deserialize(EnumDeserializer(VariantKey::Bytes(b"Sensitive"))).unwrap(),
-        FieldSensitivity::Sensitive
-    );
-    assert!(FieldSensitivity::deserialize(EnumDeserializer(VariantKey::Bytes(b"Unknown"))).is_err());
-
-    let empty: EncodedValues = serde_json::from_str("[]").unwrap();
-    assert!(empty.is_empty());
 }

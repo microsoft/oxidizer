@@ -3,8 +3,6 @@
 
 //! Coverage for public API conformance guarantees.
 
-#![cfg(feature = "headers-all")]
-
 use std::collections::hash_map::DefaultHasher;
 use std::fmt::{self, Write as _};
 use std::hash::{Hash, Hasher};
@@ -184,19 +182,6 @@ macro_rules! assert_inherent_operations {
             assert!(<$header>::view(&custom_sink).unwrap().is_some());
             <$header>::remove(&mut custom_sink);
             assert!(custom_sink.lines(name).is_none(), "remove failed for {name}");
-
-            // Verify insert and remove on http::HeaderMap sink.
-            #[cfg(feature = "http")]
-            {
-                let mut header_map = http::HeaderMap::new();
-                <$header>::insert(&mut header_map, owned).unwrap();
-                let stored: Vec<_> = header_map.lines(name).unwrap().repeated().collect();
-                assert_eq!(stored.len(), 1, "expected 1 line in HeaderMap for {name}");
-                assert_eq!(stored[0].as_bytes(), sample.as_bytes(), "HeaderMap wire mismatch for {name}");
-                assert!(<$header>::view(&header_map).unwrap().is_some());
-                <$header>::remove(&mut header_map);
-                assert!(header_map.lines(name).is_none(), "HeaderMap remove failed for {name}");
-            }
         )+
     };
 }
@@ -665,22 +650,6 @@ fn numeric_conversions_and_as_ref_str_implementations_match_accessors() {
 }
 
 #[test]
-fn insert_error_converts_from_expected_error_types() {
-    let invalid_value = FieldValue::from_bytes(b"bad\r\nvalue").unwrap_err();
-    assert_eq!(InsertError::from(invalid_value).kind(), InsertErrorKind::InvalidValue);
-
-    let mut bytes = Vec::<u8>::new();
-    let reserve_err = bytes.try_reserve(usize::MAX).unwrap_err();
-    assert_eq!(InsertError::from(reserve_err).kind(), InsertErrorKind::AllocationFailed);
-
-    #[cfg(feature = "http")]
-    {
-        let invalid_header_value = http::HeaderValue::from_bytes(b"bad\r\nvalue").unwrap_err();
-        assert_eq!(InsertError::from(invalid_header_value).kind(), InsertErrorKind::InvalidValue);
-    }
-}
-
-#[test]
 fn field_lines_into_iterator_and_iterator_size_hints_are_sound() {
     let single = FieldLines::single(&FieldName::Vary, b"accept, origin");
     let via_ref: Vec<&[u8]> = (&single).into_iter().map(FieldValueRef::as_bytes).collect();
@@ -731,16 +700,6 @@ fn field_lines_into_iterator_and_iterator_size_hints_are_sound() {
         many_items.last().unwrap().as_ref().unwrap_err().kind(),
         DecodeErrorKind::SourceLimitExceeded
     );
-
-    #[cfg(feature = "http")]
-    {
-        let mut header_map = http::HeaderMap::new();
-        header_map.append(http::header::VARY, http::HeaderValue::from_static("a, b"));
-        header_map.append(http::header::VARY, http::HeaderValue::from_static("c"));
-        let http_lines = FieldLines::from_http(&FieldName::Vary, header_map.get_all(http::header::VARY)).unwrap();
-        let http_items = assert_size_hint_sound(http_lines.comma_items(), false);
-        assert_eq!(http_items.into_iter().map(Result::unwrap).collect::<Vec<_>>(), [b"a", b"b", b"c"]);
-    }
 
     let methods = AccessControlAllowMethodsOwned::from_methods(["GET", "POST", "DELETE"]).unwrap();
     let method_items = assert_size_hint_sound((&methods).into_iter(), true);

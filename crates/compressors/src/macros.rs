@@ -489,6 +489,12 @@ macro_rules! define_format {
             pub fn builder() -> $crate::DecompressorBuilder<$format> {
                 $crate::DecompressorBuilder::default()
             }
+
+            /// Replaces the cumulative counters so tests can reach limit boundaries cheaply.
+            #[cfg(test)]
+            pub(crate) const fn seed_counters(&mut self, total_in: u64, total_out: u64) {
+                self.pump.seed_counters(total_in, total_out);
+            }
         }
         impl $crate::core::Compression for Decompressor {
             type Mode = $crate::core::Decompress;

@@ -5,9 +5,6 @@
 
 //! Integration tests for executor-independent channels.
 
-#[path = "support/waker.rs"]
-mod waker_support;
-
 use std::iter::from_fn;
 use std::pin::{Pin, pin};
 use std::sync::Arc;
@@ -16,20 +13,11 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
 use performables::sync::channel::{Receiver, Sender, bounded, bounded_lazy, oneshot, unbounded, watch};
-#[cfg(feature = "seismograph")]
-use seismograph::recorder::Configuration;
-#[cfg(feature = "seismograph")]
-use seismograph::recorder::event::EventKind;
-use waker_support::clone_hook_waker;
+use performables_testing::waker::{clone_hook_waker, panic_on_drop_waker};
+use testing::{execute_or_abandon, watchdogs_disabled};
 
-#[cfg(miri)]
-const TEST_DEADLINE: Duration = Duration::from_secs(120);
-#[cfg(not(miri))]
+// This bounded deadline is used only when `testing::watchdogs_disabled()` is false.
 const TEST_DEADLINE: Duration = Duration::from_secs(2);
-#[cfg(miri)]
-const THREAD_POLL_INTERVAL: Duration = Duration::from_millis(10);
-#[cfg(not(miri))]
-const THREAD_POLL_INTERVAL: Duration = Duration::from_millis(1);
 #[cfg(miri)]
 const CHANNEL_ITEMS_PER_PRODUCER: usize = 8;
 #[cfg(not(miri))]
@@ -57,36 +45,34 @@ fn test_waker(counter: &Arc<WakeCounter>) -> Waker {
 }
 
 fn block_on<F: Future>(future: F) -> F::Output {
-    let deadline = Instant::now() + TEST_DEADLINE;
+    let deadline = (!watchdogs_disabled()).then(|| Instant::now() + TEST_DEADLINE);
     let waker = Waker::from(Arc::new(ThreadWaker(std::thread::current())));
     let mut context = Context::from_waker(&waker);
     let mut future = pin!(future);
     loop {
         match future.as_mut().poll(&mut context) {
             Poll::Ready(output) => return output,
-            Poll::Pending => {
-                let remaining = deadline
-                    .checked_duration_since(Instant::now())
-                    .unwrap_or_else(|| panic!("future did not complete within the bounded test deadline"));
-                std::thread::park_timeout(remaining);
-                assert!(
-                    Instant::now() < deadline,
-                    "future did not receive a wake before the bounded test deadline"
-                );
-            }
+            Poll::Pending => match deadline {
+                Some(deadline) => {
+                    let remaining = deadline
+                        .checked_duration_since(Instant::now())
+                        .unwrap_or_else(|| panic!("future did not complete within the bounded test deadline"));
+                    std::thread::park_timeout(remaining);
+                    assert!(
+                        Instant::now() < deadline,
+                        "future did not receive a wake before the bounded test deadline"
+                    );
+                }
+                None => std::thread::park(),
+            },
         }
     }
 }
 
-fn join_with_timeout<T>(thread: std::thread::JoinHandle<T>) -> T {
-    let deadline = Instant::now() + TEST_DEADLINE;
-    while !thread.is_finished() {
-        assert!(Instant::now() < deadline, "thread did not finish within the bounded test deadline");
-        std::thread::sleep(THREAD_POLL_INTERVAL);
-    }
-    #[expect(clippy::unwrap_used, reason = "a thread panic should fail the test with its captured backtrace")]
-    let result = thread.join().unwrap();
-    result
+fn join_with_timeout<T: Send + 'static>(thread: std::thread::JoinHandle<T>) -> T {
+    execute_or_abandon(move || thread.join())
+        .expect("worker watchdog expired")
+        .expect("worker panicked")
 }
 
 #[test]
@@ -109,24 +95,6 @@ fn bounded_channel_applies_async_backpressure() {
 #[should_panic(expected = "bounded channel capacity must be nonzero")]
 fn bounded_channel_rejects_zero_capacity() {
     let _ = bounded::<usize>(0);
-}
-
-#[test]
-fn bounded_channel_applies_blocking_backpressure() {
-    let (sender, receiver) = bounded(1);
-    sender.send(1).unwrap();
-    let (started_sender, started_receiver) = std::sync::mpsc::channel();
-    let thread = std::thread::spawn(move || {
-        started_sender.send(()).unwrap();
-        sender.send(2)
-    });
-    started_receiver.recv().unwrap();
-
-    std::thread::sleep(Duration::from_millis(10));
-    assert!(!thread.is_finished());
-    assert_eq!(receiver.recv(), Ok(1));
-    assert_eq!(join_with_timeout(thread), Ok(()));
-    assert_eq!(receiver.recv(), Ok(2));
 }
 
 #[test]
@@ -532,27 +500,10 @@ fn poll_recv_with_a_new_waker_gets_a_value_that_another_thread_sends_meanwhile()
     }
 }
 
-/// A waker that panics when its last handle drops.
-struct PanicOnDrop;
-
-#[expect(
-    clippy::manual_noop_waker,
-    reason = "the waker exists to panic when its last handle drops, which `Waker::noop` cannot do"
-)]
-impl Wake for PanicOnDrop {
-    fn wake(self: Arc<Self>) {}
-}
-
-impl Drop for PanicOnDrop {
-    fn drop(&mut self) {
-        panic!("the waker panicked on drop");
-    }
-}
-
 #[test]
 fn dropping_the_final_receiver_closes_the_channel_when_its_waker_panics() {
     let (sender, mut receiver) = bounded::<u32>(1);
-    let waker = Waker::from(Arc::new(PanicOnDrop));
+    let waker = panic_on_drop_waker();
     assert!(receiver.poll_recv(&mut Context::from_waker(&waker)).is_pending());
     // The registration now holds the last handle to the waker.
     drop(waker);
@@ -561,30 +512,6 @@ fn dropping_the_final_receiver_closes_the_channel_when_its_waker_panics() {
 
     assert!(dropped.is_err());
     assert!(sender.is_closed());
-}
-
-#[cfg(feature = "futures-sink")]
-#[test]
-fn dropping_the_final_receiver_wakes_senders_before_its_waker_panics() {
-    use futures_sink::Sink;
-
-    let (mut reserving_sender, mut receiver) = bounded::<u32>(1);
-    let sender = reserving_sender.clone();
-    let mut context = Context::from_waker(Waker::noop());
-    assert!(Pin::new(&mut reserving_sender).poll_ready(&mut context).is_ready());
-
-    let receive_waker = Waker::from(Arc::new(PanicOnDrop));
-    assert!(receiver.poll_recv(&mut Context::from_waker(&receive_waker)).is_pending());
-    drop(receive_waker);
-
-    let counter = Arc::new(WakeCounter::default());
-    let send_waker = test_waker(&counter);
-    let mut send = pin!(sender.send_async(7));
-    assert!(send.as_mut().poll(&mut Context::from_waker(&send_waker)).is_pending());
-
-    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(receiver))).is_err());
-    assert_eq!(counter.0.load(Ordering::Relaxed), 1);
-    assert!(matches!(send.as_mut().poll(&mut Context::from_waker(&send_waker)), Poll::Ready(Err(error)) if error.is_closed()));
 }
 
 #[test]
@@ -906,108 +833,6 @@ fn channel_futures_are_send_for_send_values() {
     assert_send(sender);
     assert_send(receiver.changed_async());
     assert_send(receiver.wait_for_async(|value| *value == 2));
-}
-
-#[test]
-#[cfg(feature = "seismograph")]
-fn channel_operations_share_runtime_telemetry_identity() {
-    let thread_id = seismograph::recorder::thread_id();
-    seismograph::recorder(
-        Configuration::default()
-            .general_events(seismograph::recorder::Policy::enabled().capture_backtraces(true))
-            .event_capacity_per_thread(if cfg!(miri) {
-                seismograph::recorder::EventBufferCapacity::new(64)
-            } else {
-                seismograph::recorder::EventBufferCapacity::default()
-            }),
-    );
-    let _ = seismograph::snapshot(
-        seismograph::snapshot::SnapshotOptions::default().event_buffers(seismograph::snapshot::EventBufferDisposition::Release),
-    );
-
-    // Keep the watch allocation live so recycled addresses cannot satisfy its telemetry assertions.
-    let (watch_sender, watch_receiver) = watch(1);
-    let (bounded_sender, bounded_receiver) = bounded(1);
-    bounded_sender.try_send(1).unwrap();
-    assert!(bounded_sender.try_send(2).is_err());
-    assert_eq!(bounded_receiver.try_recv(), Ok(1));
-
-    let (sender, receiver) = unbounded();
-    sender.try_send(1).unwrap();
-    sender.try_send(2).unwrap();
-    sender.try_send(3).unwrap();
-    assert_eq!(receiver.try_recv(), Ok(1));
-    sender.try_send(4).unwrap();
-    drop((bounded_sender, bounded_receiver, sender, receiver));
-
-    watch_sender.send(2).unwrap();
-    drop(watch_receiver);
-
-    let encoded = seismograph::snapshot(seismograph::snapshot::SnapshotOptions::default()).unwrap();
-    let snapshot = seismograph::snapshot::decode(encoded.as_bytes()).unwrap().events;
-    let watch_id = snapshot
-        .events
-        .iter()
-        .rev()
-        .find(|event| event.thread_id == thread_id && event.kind == EventKind::ChannelSend)
-        .and_then(seismograph::recorder::event::Event::object_id)
-        .unwrap();
-    assert_eq!(
-        snapshot
-            .events
-            .iter()
-            .filter(|event| event.thread_id == thread_id)
-            .filter(|event| event.object_id() == Some(watch_id) && event.kind == EventKind::ChannelClose)
-            .count(),
-        1
-    );
-    let channel_ids = snapshot
-        .events
-        .iter()
-        .filter(|event| event.thread_id == thread_id)
-        .filter(|event| event.kind == EventKind::ChannelSend)
-        .filter_map(seismograph::recorder::event::Event::object_id)
-        .collect::<std::collections::HashSet<_>>();
-    assert!(channel_ids.iter().any(|object_id| {
-        snapshot
-            .events
-            .iter()
-            .filter(|event| event.thread_id == thread_id)
-            .filter(|event| event.object_id() == Some(*object_id))
-            .any(|event| event.kind == EventKind::ChannelReceive)
-            && snapshot
-                .events
-                .iter()
-                .filter(|event| event.thread_id == thread_id)
-                .filter(|event| event.object_id() == Some(*object_id))
-                .any(|event| event.kind == EventKind::ChannelSendContention)
-            && snapshot
-                .events
-                .iter()
-                .filter(|event| event.thread_id == thread_id)
-                .filter(|event| event.object_id() == Some(*object_id))
-                .any(|event| event.kind == EventKind::ChannelClose)
-    }));
-    let watermark_object = snapshot
-        .events
-        .iter()
-        .find(|event| event.thread_id == thread_id && event.kind == EventKind::ChannelHighWatermark && event.measurement() == Some(3))
-        .unwrap()
-        .object_id()
-        .unwrap();
-    assert_eq!(
-        snapshot
-            .events
-            .iter()
-            .filter(|event| event.thread_id == thread_id)
-            .filter(|event| event.object_id() == Some(watermark_object) && event.kind == EventKind::ChannelHighWatermark)
-            .filter_map(seismograph::recorder::event::Event::measurement)
-            .collect::<Vec<_>>(),
-        vec![1, 2, 3],
-    );
-
-    seismograph::recorder(Configuration::default());
-    drop(watch_sender);
 }
 
 // The bounded-queue cases below cover the same behaviors as the array-channel

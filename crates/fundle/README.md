@@ -93,6 +93,143 @@ fn main() {
 }
 ```
 
+## Macro examples
+
+### Bundle
+
+Use [`bundle`][__link0] when a type needs a compile-time dependency graph and a type-safe builder:
+
+```rust
+#[derive(Clone)]
+pub struct Logger;
+#[derive(Clone)]
+pub struct Config;
+#[derive(Clone)]
+pub struct Database;
+
+impl Database {
+    pub fn connect(_url: &str, _logger: impl AsRef<Logger>) -> Self {
+        Self
+    }
+}
+
+#[fundle::bundle]
+pub struct AppState {
+    logger_1: Logger,
+    logger_2: Logger,
+    database: Database,
+}
+
+let app = AppState::builder()
+    .logger_1(|_| Logger)
+    .logger_2(|_| Logger)
+    .database(|builder| {
+        // Both fields have type Logger, so no automatic AsRef<Logger> is generated.
+        // Select logger_1 by field name.
+        Database::connect(
+            "db://localhost",
+            AppState!(select(builder) => Logger(logger_1)),
+        )
+    })
+    .build();
+let _ = app;
+```
+
+### Forwarding
+
+Use `#[forward]` to expose selected dependencies nested inside a bundle field:
+
+```rust
+pub mod db {
+    #[derive(Clone)]
+    pub struct Connection;
+}
+
+#[derive(Clone)]
+pub struct Database {
+    connection: db::Connection,
+}
+
+impl AsRef<db::Connection> for Database {
+    fn as_ref(&self) -> &db::Connection {
+        &self.connection
+    }
+}
+
+#[derive(Clone)]
+pub struct Logger;
+
+#[fundle::bundle]
+pub struct AppState {
+    #[forward(db::Connection)]
+    database: Database,
+    logger: Logger,
+}
+
+let app = AppState::builder()
+    .database(|_| Database {
+        connection: db::Connection,
+    })
+    .logger(|_| Logger)
+    .build();
+let _: &db::Connection = app.as_ref();
+```
+
+### Dependencies
+
+Use [`deps`][__link1] to construct a dependency parameter object from any provider that implements
+the required `AsRef` conversions:
+
+```rust
+#[derive(Clone)]
+pub struct Config;
+#[derive(Clone)]
+pub struct Database;
+#[derive(Clone)]
+pub struct Logger;
+
+#[fundle::bundle]
+pub struct Dependencies {
+    logger: Logger,
+    database: Database,
+    config: Config,
+}
+
+#[fundle::deps]
+pub struct ServiceDeps {
+    logger: Logger,
+    database: Database,
+    config: Config,
+}
+
+let dependencies = Dependencies::builder()
+    .logger(|_| Logger)
+    .database(|_| Database)
+    .config(|_| Config)
+    .build();
+let _service_deps = ServiceDeps::from(&dependencies);
+```
+
+### Newtypes
+
+Use [`newtype`][__link2] to distinguish multiple dependencies with the same underlying type:
+
+```rust
+#[derive(Clone)]
+pub struct Logger;
+
+#[fundle::newtype]
+pub struct DatabaseLogger(Logger);
+#[fundle::newtype]
+pub struct FileLogger(Logger);
+
+#[fundle::deps]
+pub struct ServiceDeps {
+    database_logger: DatabaseLogger,
+    file_logger: FileLogger,
+}
+```
+
 ## Name Origin
 
 The name `fundle::bundle` comes from the “Take Your Daughter to Work Day” episode of the American version of The Office.
@@ -103,3 +240,7 @@ The name `fundle::bundle` comes from the “Take Your Daughter to Work Day” ep
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/fundle">source code</a>.
 </sub>
 
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbN9gImJNFLDsbK0_sWEJluD4bP4xyl_4UkaAbTs9mGYlNpa1hZIGCbWZ1bmRsZV9tYWNyb3NlMC40LjQ
+ [__link0]: https://docs.rs/fundle_macros/0.4.4/fundle_macros/?search=bundle
+ [__link1]: https://docs.rs/fundle_macros/0.4.4/fundle_macros/?search=deps
+ [__link2]: https://docs.rs/fundle_macros/0.4.4/fundle_macros/?search=newtype

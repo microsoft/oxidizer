@@ -386,7 +386,7 @@ fn collect(root: &Path, artifact: &Path) -> Result<(), String> {
             "-p",
             "http_headers",
             "--features",
-            "benchmarking,http",
+            "http",
             "--bench",
             "http_headers_per_header",
             "--",

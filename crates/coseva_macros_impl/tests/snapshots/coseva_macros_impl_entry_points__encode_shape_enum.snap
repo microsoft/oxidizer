@@ -1,0 +1,9 @@
+---
+source: crates/coseva_macros_impl/tests/coseva_macros_impl_entry_points.rs
+description: "// Copyright (c) Microsoft Corporation.\n// Licensed under the MIT License.\n\nuse coseva::encoding::CsvEncode;\n\n#[derive(CsvEncode)]\nenum Row {\n    Value(u32),\n}\n"
+---
+::core::compile_error! {
+    "CsvDecode/CsvEncode cannot be derived for enums"
+}
+
+span 9..28 in "enum Row {\n    Value(u32),\n}": "{\n    Value(u32),\n}"

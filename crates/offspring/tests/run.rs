@@ -131,8 +131,13 @@ fn spawn_failure_keeps_os_error() {
 
     let error = Launcher::fake(&fake).run(Command::new("tool")).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Spawn);
-    let source = std::error::Error::source(&error).unwrap();
-    assert_eq!(source.downcast_ref::<io::Error>().unwrap().kind(), io::ErrorKind::PermissionDenied);
+    // Intentional implementation-detail check: public spawn failures must retain the operating-system cause.
+    let source = std::iter::successors(Some(&error as &(dyn std::error::Error + 'static)), |error| {
+        std::error::Error::source(*error)
+    })
+    .find_map(|error| error.downcast_ref::<io::Error>())
+    .expect("the operating-system spawn error is retained");
+    assert_eq!(source.kind(), io::ErrorKind::PermissionDenied);
 }
 
 #[test]

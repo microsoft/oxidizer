@@ -26,7 +26,10 @@ use tick::Clock;
 
 static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "native WinHTTP session and request calls are unavailable in Miri; native Windows lifecycle tests cover handles and callbacks"
+)]
 #[test]
 fn clients_reuse_only_their_own_connection_pools() {
     let shared_server = TestServer::http([ResponsePlan::ok("one"), ResponsePlan::ok("two")]);
@@ -62,7 +65,10 @@ fn clients_reuse_only_their_own_connection_pools() {
     assert_eq!(pools_server.finish().connections, 2);
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "native WinHTTP session and request calls are unavailable in Miri; native Windows lifecycle tests cover handles and callbacks"
+)]
 #[test]
 fn extreme_idle_windows_are_accepted_and_still_pool() {
     // WinHTTP rejects an out-of-range idle window and permanently fails the
@@ -84,7 +90,10 @@ fn extreme_idle_windows_are_accepted_and_still_pool() {
     }
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "native WinHTTP session and request calls are unavailable in Miri; native Windows lifecycle tests cover handles and callbacks"
+)]
 #[test]
 fn dropping_a_pending_download_cancels_it_without_blocking_later_requests() {
     let server = TestServer::http([
@@ -109,7 +118,10 @@ fn dropping_a_pending_download_cancels_it_without_blocking_later_requests() {
     assert_eq!(server.finish().connections, 2);
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "native WinHTTP session and request calls are unavailable in Miri; native Windows lifecycle tests cover handles and callbacks"
+)]
 #[test]
 fn mixed_completion_cancellation_and_body_drops_remain_usable() {
     let mut responses = Vec::new();
@@ -151,7 +163,10 @@ fn mixed_completion_cancellation_and_body_drops_remain_usable() {
     assert_eq!(server.finish().requests.len(), 19);
 }
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "native WinHTTP session and request calls are unavailable in Miri; native Windows lifecycle tests cover handles and callbacks"
+)]
 #[test]
 fn full_fetch_pipeline_uses_the_winhttp_transport() {
     let server = TestServer::http([ResponsePlan::ok("full pipeline")]);

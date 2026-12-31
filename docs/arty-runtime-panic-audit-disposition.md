@@ -54,7 +54,7 @@ No duplicate work item is required.
 | P19 | **Keep terminal abort.** Repeated panics while disposing user payloads cannot become a success-shaped fallback. |
 | P20 | **Keep overflow abort.** Pooled independent waker counts retain the conservative no-wrap rule. |
 | P21 | **Keep worker-terminal error.** Final timer callback panic after task retirement is reported by `Runtime::stop`; the retained-waker variant is now enabled. |
-| P22 | **Keep caller panic for admitted raw `IntoFuture` conversion.** Rejected submissions do not invoke conversion; accepted submissions still treat a panicking conversion as caller code outside the task panic boundary. |
+| P22 | **Retired raw `IntoFuture` conversion.** `arty_executor` now accepts concrete `Future` values directly, and `arty` runs future factories inside its task-panic boundary before registration. |
 
 The saturated blocking-pool dependency described by #800 remains a **deadlock**
 risk, not a panic. This change does not resurrect an unbounded strong-parent

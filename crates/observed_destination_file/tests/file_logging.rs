@@ -16,16 +16,14 @@ use observed_destination_file::{Retention, rolling_file_logs};
 use opentelemetry::logs::{AnyValue, LogRecord as _, Logger as _, LoggerProvider as _, Severity};
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::logs::SdkLoggerProvider;
-use tempfile::{Builder, TempDir};
+use tempfile::TempDir;
 
 /// The header for the empty resource that every test provider uses.
 const HEADER: &str = "<Resource: >\n";
 
 #[cfg(test)]
 fn directory() -> TempDir {
-    // Keep artifacts inside the workspace, including isolated mutation copies.
-    fs::create_dir_all("target/file-logging-tests").unwrap();
-    Builder::new().tempdir_in("target/file-logging-tests").unwrap()
+    tempfile::tempdir().unwrap()
 }
 
 /// Registers `destination` and applies the empty resource before any record.

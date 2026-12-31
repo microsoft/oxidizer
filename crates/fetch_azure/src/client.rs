@@ -78,9 +78,14 @@ impl HttpClient {
             Body::Bytes(bytes) => builder.bytes(BytesView::from(bytes.clone())),
             Body::SeekableStream(stream) => {
                 let stream = stream.clone().map(|chunk| {
-                    chunk
-                        .map(BytesView::from)
-                        .map_err(|error| fetch::HttpError::unavailable(format!("failed to read the Azure request body: {error}")))
+                    chunk.map(BytesView::from).map_err(|error| {
+                        fetch::HttpError::other(
+                            error,
+                            fetch::RecoveryInfo::unavailable(),
+                            // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, tag = "unobservable", reason = "This internal fetch error label is mapped into azure_core::Error with ErrorKind::Io and is not part of the fetch_azure public contract.")]
+                            "unavailable",
+                        )
+                    })
                 });
                 builder.stream(stream)
             }

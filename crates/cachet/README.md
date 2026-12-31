@@ -180,7 +180,7 @@ let cache: Cache<String, i32> = Cache::builder(clock).memory().build();
 
 cache.insert("key".to_string(), CacheEntry::new(42)).await?;
 let value = cache.get("key").await?;
-assert_eq!(*value.unwrap().value(), 42);
+assert_eq!(value.as_ref().map(|entry| *entry.value()), Some(42));
 ```
 
 ### Multi-Tier Cache with Fallback
@@ -209,19 +209,18 @@ to [`BytesView`][__link19] before reaching the fallback tier, and
 deserialized on the way back. Pass the memory provider that serialized bytes must use.
 
 ```rust
-use bytesbuf::mem::{GlobalPool, OpaqueMemory};
-use cachet::{Cache, FallbackPromotionPolicy};
+use bytesbuf::mem::GlobalPool;
+use cachet::Cache;
 use tick::Clock;
 
 let clock = Clock::new_tokio();
-let memory = GlobalPool::new().into();
+let memory = GlobalPool::new();
 let remote = Cache::builder::<bytesbuf::BytesView, bytesbuf::BytesView>(clock.clone()).memory();
 
 let cache = Cache::builder::<String, String>(clock)
     .memory()
     .serialize(memory)
     .fallback(remote)
-    .promotion_policy(FallbackPromotionPolicy::always())
     .build();
 
 // Keys and values are String on the outside, BytesView in the fallback tier.
@@ -252,7 +251,15 @@ let filter = tracing_subscriber::filter::Targets::new()
     .with_target(attributes::TARGET, tracing::Level::DEBUG);
 
 // Match specific events in a Visit impl
-if event_value == attributes::EVENT_HIT { /* cache hit */ }
+fn is_cache_hit(field: &str, value: &str) -> bool {
+    field == attributes::FIELD_EVENT && value == attributes::EVENT_HIT
+}
+
+assert!(is_cache_hit(attributes::FIELD_EVENT, attributes::EVENT_HIT));
+assert!(!is_cache_hit(
+    attributes::FIELD_EVENT,
+    attributes::EVENT_MISS
+));
 ```
 
 See the `telemetry_subscriber` example for a complete demonstration.
@@ -282,7 +289,7 @@ See the `telemetry_accumulator` example for a DashMap-based accumulation pattern
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/cachet">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbTjWo0xpf7OYbkpwviPpNV78bzj9mZ2fmh80bW4ErbgerQOZhZIiCaGJ5dGVzYnVmZjAuMTYuMoJmY2FjaGV0ZjAuMjEuMYJtY2FjaGV0X21lbW9yeWYwLjExLjKCbmNhY2hldF9zZXJ2aWNlZTAuNi40gmtjYWNoZXRfdGllcmUwLjYuNIJkdGlja2YwLjExLjKCZ3RyYWNpbmdmMC4xLjQ0gml1bmlmbGlnaHRmMC4xMS4y
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb5TKuoGIevBobSO4QmBOAnD0bat9He3hN06Mbk9vqulHl4_xhZIiCaGJ5dGVzYnVmZjAuMTYuMoJmY2FjaGV0ZjAuMjEuMYJtY2FjaGV0X21lbW9yeWYwLjExLjKCbmNhY2hldF9zZXJ2aWNlZTAuNi40gmtjYWNoZXRfdGllcmUwLjYuNIJkdGlja2YwLjExLjKCZ3RyYWNpbmdmMC4xLjQ0gml1bmlmbGlnaHRmMC4xMS4y
  [__link0]: https://docs.rs/cachet/0.21.1/cachet/?search=TimeToRefresh
  [__link1]: https://crates.io/crates/uniflight/0.11.2
  [__link10]: https://docs.rs/cachet_tier/0.6.4/cachet_tier/?search=CacheTier

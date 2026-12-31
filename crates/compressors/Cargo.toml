@@ -111,6 +111,26 @@ required-features = ["gzip"]
 [[test]]
 name = "public_api"
 
+[[test]]
+name = "public_api_raw_deflate"
+required-features = ["deflate"]
+
+[[test]]
+name = "public_api_deflate_zlib"
+required-features = ["deflate", "zlib"]
+
+[[test]]
+name = "public_api_gzip"
+required-features = ["gzip"]
+
+[[test]]
+name = "public_api_brotli"
+required-features = ["brotli"]
+
+[[test]]
+name = "public_api_zstd"
+required-features = ["zstd"]
+
 # >>> anvil-managed: anvil-lints
 [lints]
 workspace = true

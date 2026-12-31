@@ -5,7 +5,6 @@
 //!
 //! Arbitrary and structured paths must produce the same route, captures, and
 //! coercion results under static and runtime resolution.
-#![cfg(not(miri))]
 #![allow(clippy::unwrap_used, reason = "test code")]
 #![allow(clippy::missing_panics_doc, reason = "test code")]
 #![allow(clippy::missing_assert_message, reason = "assertions carry a message")]
@@ -138,6 +137,10 @@ struct ArbitraryRequest {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "Bolero reads and writes a corpus outside Miri isolation; fixed backend-equivalence examples run under Miri, native and scheduled fuzzing cover generated inputs"
+)]
 fn resolve_never_diverges_on_arbitrary_input() {
     let resolver = dynamic_resolver();
     bolero::check!().with_type::<ArbitraryRequest>().for_each(|req: &ArbitraryRequest| {
@@ -223,6 +226,10 @@ impl StructuredRequest {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "Bolero reads and writes a corpus outside Miri isolation; fixed backend-equivalence examples run under Miri, native and scheduled fuzzing cover generated inputs"
+)]
 fn dynamic_matches_static_on_structured_paths() {
     let resolver = dynamic_resolver();
     bolero::check!()
@@ -242,6 +249,10 @@ fn template_and_parameters<'r, 'p>(hit: &RouteHit<'r, 'p>) -> (&'r str, Vec<(&'s
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "Bolero reads and writes a corpus outside Miri isolation; match_route_agrees_with_resolve_on_parity_corpus covers match_route parity under Miri, native and scheduled fuzzing cover generated inputs"
+)]
 fn raw_match_route_agrees_with_resolve() {
     let resolver = dynamic_resolver();
     bolero::check!()
@@ -281,6 +292,10 @@ enum HybridRoute<'p> {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "Bolero reads and writes a corpus outside Miri isolation; match_route_agrees_with_resolve_on_parity_corpus covers match_route parity under Miri, native and scheduled fuzzing cover generated inputs"
+)]
 fn generated_match_route_agrees_with_resolve() {
     let resolver = HybridRoute::builder()
         .add_search(HttpMethod::GET, "/search")
@@ -519,6 +534,10 @@ impl TypedRequest {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "Bolero reads and writes a corpus outside Miri isolation; fixed backend-equivalence examples run under Miri, native and scheduled fuzzing cover generated inputs"
+)]
 fn typed_static_and_dynamic_agree_on_coercion() {
     let static_resolver = TypedStatic::resolver();
     let dynamic_resolver = build_typed_dyn();
@@ -529,4 +548,38 @@ fn typed_static_and_dynamic_agree_on_coercion() {
         let actual = dynamic_outcome(dynamic_resolver.resolve(method, &path));
         assert_eq!(expected, actual, "typed coercion disagreement on `{method} {path}`");
     });
+}
+
+#[test]
+fn fixed_examples_keep_static_and_dynamic_routing_and_captures_equivalent() {
+    let resolver = dynamic_resolver();
+    for (method, path) in [
+        ("GET", "/books"),
+        ("GET", "/books/rust"),
+        ("GET", "/books/rust/reviews/42"),
+        ("POST", "/books/rust:archive"),
+        ("GET", "/files/a/b"),
+        ("DELETE", "/books"),
+        ("GET", "/missing"),
+    ] {
+        assert_backends_agree(&resolver, method, path);
+    }
+}
+
+#[test]
+fn fixed_examples_keep_typed_backend_coercions_equivalent() {
+    let static_resolver = TypedStatic::resolver();
+    let dynamic_resolver = build_typed_dyn();
+    for (method, path) in [
+        ("GET", "/books"),
+        ("GET", "/books/a%20b"),
+        ("GET", "/books/rust/reviews/42"),
+        ("GET", "/books/rust/reviews/99999999999999999999"),
+        ("GET", "/shelves/%FF"),
+        ("GET", "/files/a/b"),
+    ] {
+        let expected = static_outcome(static_resolver.resolve(method, path));
+        let actual = dynamic_outcome(dynamic_resolver.resolve(method, path));
+        assert_eq!(expected, actual, "typed coercion disagreement on `{method} {path}`");
+    }
 }

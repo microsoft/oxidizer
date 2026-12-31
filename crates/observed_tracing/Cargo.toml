@@ -47,11 +47,15 @@ observed_destination_memory = { path = "../observed_destination_memory" }
 observed_otel = { path = "../observed_otel" }
 opentelemetry = { workspace = true, features = ["logs", "metrics"] }
 opentelemetry_sdk = { workspace = true, features = ["logs", "metrics", "testing"] }
-testing_aids = { path = "../testing_aids" }
+testing = { path = "../testing" }
 tick = { path = "../tick", features = ["test-util"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 gungraun = { workspace = true, features = ["default"] }
+
+[[test]]
+name = "observed_tracing_integration"
+path = "tests/integration/main.rs"
 
 [[bench]]
 name = "observed_tracing_early_filter"

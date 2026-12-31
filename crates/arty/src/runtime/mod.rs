@@ -24,9 +24,11 @@
 //! runtime to wait for workers and inspect shutdown errors. Dropping a [`Runtime`] also shuts down
 //! and waits, but discards errors.
 //!
-//! Shutdown rejects new tasks, cancels pending async tasks, and discards queued blocking functions.
-//! Already running blocking functions run to completion. Keep [`Runtime`] off Arty threads.
-//! Stopping or dropping it from an Arty worker or blocking thread panics.
+//! Shutdown rejects new tasks, cancels pending async tasks once workers observe it, and discards
+//! queued blocking functions. An active worker cycle can still poll tasks already ready in that
+//! cycle before observing an external shutdown request. Already running blocking functions run to
+//! completion. Keep [`Runtime`] off Arty threads. Stopping or dropping it from an Arty worker or
+//! blocking thread panics.
 //!
 //! # Monitoring
 //!

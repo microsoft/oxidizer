@@ -4,30 +4,26 @@
 //! Ask round trip with a single actor.
 
 use arty::task::Context as TaskContext;
-use enactor::{Actor, ActorRef, ActorSystem, Context, Reply};
+use enactor::{Actor, ActorSystem, Context, Reply};
 
-enum Message {
-    Ping(Reply<&'static str>),
-}
+struct Ping(Reply<&'static str>);
 
-struct PongActor;
+struct Pong;
 
-impl Actor for PongActor {
-    type Message = Message;
-    async fn handle(&mut self, msg: Message, _ctx: &mut Context<Message>) {
-        match msg {
-            Message::Ping(reply) => {
-                _ = reply.send("pong");
-            }
-        }
+impl Actor for Pong {
+    type Message = Ping;
+
+    async fn handle(&mut self, Ping(reply): Ping, _ctx: &mut Context<Ping>) {
+        let _ = reply.send("pong");
     }
 }
 
 #[arty::main]
-async fn main(cx: TaskContext) {
+async fn main(cx: TaskContext) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let system = ActorSystem::new(&cx);
-    let pong: ActorRef<Message> = system.spawn(PongActor);
-    let reply: &str = enactor::ask!(pong, Message::Ping).await.expect("ask failed");
+    let pong = system.spawn(Pong);
+    let reply = enactor::ask!(pong, Ping).await?;
     assert_eq!(reply, "pong");
-    pong.drain().await.expect("drain failed");
+    pong.drain().await?;
+    Ok(())
 }

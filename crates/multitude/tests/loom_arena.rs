@@ -5,8 +5,6 @@
 
 #![cfg(loom)]
 
-mod common;
-
 mod loom_arc {
     #![allow(clippy::std_instead_of_core, reason = "loom + std interop in tests")]
     #![allow(clippy::missing_panics_doc, reason = "test code")]
@@ -17,9 +15,6 @@ mod loom_arc {
     #[cfg(feature = "dst")]
     use multitude::coerce;
     use multitude::{Arc, Arena};
-
-    #[expect(unused_imports, reason = "common helpers are configuration-dependent")]
-    use crate::common;
 
     /// A payload type that increments a global counter on Drop.  We use a
     /// real `std::sync::atomic::AtomicUsize` here (NOT loom's), because
@@ -610,9 +605,6 @@ mod loom_bytesbuf {
     use bytesbuf::mem::Memory;
     use loom::thread;
     use multitude::Arena;
-
-    #[expect(unused_imports, reason = "common helpers are configuration-dependent")]
-    use crate::common;
 
     #[test]
     fn bytesbuf_view_clone_drop_race() {

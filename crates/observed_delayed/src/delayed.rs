@@ -125,6 +125,16 @@ impl EventProcessor for DelayedEventProcessor {
     }
 
     fn flush(&self) -> Result<(), FlushError> {
+        self.flush_with_replay_lock(lock_or_recover)
+    }
+}
+
+impl DelayedEventProcessor {
+    /// Runs a flush and acquires replay synchronization through `acquire_replay`.
+    ///
+    /// `initialize` holds the replay lock across replay. Unit tests inject
+    /// `acquire_replay` to observe contention before blocking on that lock.
+    fn flush_with_replay_lock(&self, acquire_replay: impl FnOnce(&Mutex<()>) -> MutexGuard<'_, ()>) -> Result<(), FlushError> {
         let inner = {
             let buffer = lock_or_recover(&self.shared.buffer);
             match self.shared.inner.get() {
@@ -142,7 +152,7 @@ impl EventProcessor for DelayedEventProcessor {
 
         // `initialize` holds the replay lock from before it publishes the processors
         // until its replay ends, so this waits until the buffered events reach them.
-        drop(lock_or_recover(&self.shared.replay));
+        drop(acquire_replay(&self.shared.replay));
 
         // Flush every inner processor, then report all failures at once: the
         // aggregate becomes this processor's cause, so nothing is discarded.
@@ -291,15 +301,13 @@ fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::mpsc::{Receiver, Sender};
+    use std::sync::{Arc as StdArc, Weak};
 
-    use data_privacy::DataClass;
-    use data_privacy::simple_redactor::{SimpleRedactor, SimpleRedactorMode};
-    use observed::{Severity, Sink, SinkId, Value, emit, event};
+    use observed::{Severity, Sink, SinkId, emit, event};
     use observed_testing::{ExpectedEvent, MockProcessor};
 
     use super::*;
-
-    const SECRET: DataClass = DataClass::new("test", "secret");
 
     #[event("delayed.poison-recovery")]
     #[info("buffered event")]
@@ -308,80 +316,36 @@ mod tests {
         value: i64,
     }
 
-    #[derive(Clone)]
-    struct InitializingValue {
-        init: Arc<Mutex<Option<DelayedInitSender>>>,
-        mock: MockProcessor,
+    /// Pauses the first replayed event while exposing normal processor behavior.
+    struct PausingReplayProcessor {
+        /// Records replayed events and handles flushes for the assertion.
+        events: MockProcessor,
+        /// Signals that initialization entered this processor and then moves out of the fixture.
+        paused: performables::sync::mutex::Mutex<Option<Weak<Sender<()>>>>,
+        /// Releases the replay only after the test observes flush contention.
+        release: performables::sync::mutex::Mutex<Option<Receiver<()>>>,
+        /// Records the event count observed by each flush.
+        flushed_event_counts: Arc<Mutex<Vec<usize>>>,
     }
 
-    impl From<InitializingValue> for Value {
-        fn from(value: InitializingValue) -> Self {
-            let init = value.init.lock().take();
-            if let Some(init) = init {
-                init.initialize([Arc::new(value.mock).coerce::<dyn EventProcessor>(|arc| arc)]);
-            }
-            42i64.into()
+    impl EventProcessor for PausingReplayProcessor {
+        fn is_interested(&self, _description: &EventDescription) -> bool {
+            true
         }
-    }
 
-    #[event("delayed.init-during-capture")]
-    #[info]
-    struct InitializingEvent {
-        #[unredacted]
-        value: InitializingValue,
-        #[data_class(SECRET)]
-        user: &'static str,
-    }
+        fn process(&self, event: &EventView<'_>) {
+            let paused = self.paused.lock().take().expect("replay pauses once");
+            let paused = paused.upgrade().expect("the initializer owns the pause sender");
+            paused.send(()).expect("the test observes the replay pause");
+            let release = self.release.lock().take().expect("replay releases once");
+            testing::recv_with_watchdog(&release).expect("the test releases the replay");
+            self.events.process(event);
+        }
 
-    #[test]
-    fn initialization_during_capture_delivers_the_live_event_once() {
-        let (processor, init) = DelayedEventProcessor::new(2, RedactionEngine::builder().build());
-        let sink = Sink::builder(SinkId::new("delayed-init-during-capture"))
-            .processors(vec![Arc::into_std_arc(Arc::new(processor).coerce::<dyn EventProcessor>(|arc| arc))])
-            .clock(tick::SimpleClock::new_frozen())
-            .build();
-        // The destination writes its own marker, which shows that it redacted the event itself.
-        let mock = MockProcessor::with_redaction_engine(
-            RedactionEngine::builder()
-                .add_class_redactor(SECRET, SimpleRedactor::with_mode(SimpleRedactorMode::Insert("destination".into())))
-                .build(),
-        );
-
-        // Capturing `value` initializes the processor, so `process` finds the inner processors only after capture.
-        emit!(
-            sink,
-            InitializingEvent {
-                value: InitializingValue {
-                    init: Arc::new(Mutex::new(Some(init))),
-                    mock: mock.clone(),
-                },
-                user: "alice",
-            }
-        );
-
-        // Like the fast path, this path forwards the live event, so the destination redacts it.
-        assert_eq!(
-            mock.events(),
-            [ExpectedEvent::new("delayed.init-during-capture", Severity::Info)
-                .dimension("value", 42i64)
-                .dimension("user", "destination")]
-        );
-    }
-
-    #[test]
-    fn zero_capacity_drops_pre_init_events_without_blocking_flush() {
-        let (processor, init) = DelayedEventProcessor::new(0, RedactionEngine::builder().build());
-        processor.flush().unwrap();
-        let sink = Sink::builder(SinkId::new("delayed-zero-capacity"))
-            .processors(vec![Arc::into_std_arc(Arc::new(processor).coerce::<dyn EventProcessor>(|arc| arc))])
-            .clock(tick::SimpleClock::new_frozen())
-            .build();
-        emit!(sink, BufferedEvent { value: 1 });
-
-        let mock = MockProcessor::new();
-        let report = init.initialize([Arc::new(mock.clone()).coerce::<dyn EventProcessor>(|arc| arc)]);
-
-        assert_eq!((report.replayed, report.dropped, mock.len()), (0, 1, 0));
+        fn flush(&self) -> Result<(), FlushError> {
+            self.flushed_event_counts.lock().push(self.events.len());
+            self.events.flush()
+        }
     }
 
     #[test]
@@ -422,5 +386,98 @@ mod tests {
                     .dimension("value", value)
             })
         );
+    }
+
+    #[test]
+    fn dropping_init_sender_counts_buffered_event_as_dropped() {
+        static KEY: SinkId = SinkId::new("delayed-drop-init");
+        let (processor, init) = DelayedEventProcessor::new(2, RedactionEngine::builder().build());
+        let processor = Arc::new(processor);
+        let sink = Sink::builder(KEY)
+            .processors(vec![Arc::into_std_arc(
+                Arc::clone(&processor).coerce::<dyn EventProcessor>(|arc| arc),
+            )])
+            .clock(tick::SimpleClock::new_frozen())
+            .build();
+
+        emit!(sink, BufferedEvent { value: 1 });
+        drop(init);
+
+        assert!(lock_or_recover(&processor.shared.buffer).is_empty());
+        // `drop(init)` and this read run sequentially on the test thread with no concurrent emitters.
+        assert_eq!(processor.shared.dropped.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn flush_waits_for_initialization_replay_to_finish() {
+        let (processor, init) = DelayedEventProcessor::new(2, RedactionEngine::builder().build());
+        let processor = Arc::new(processor);
+        let sink = Sink::builder(SinkId::new("delayed-flush-during-initialization"))
+            .processors(vec![Arc::into_std_arc(
+                Arc::clone(&processor).coerce::<dyn EventProcessor>(|arc| arc),
+            )])
+            .clock(tick::SimpleClock::new_frozen())
+            .build();
+        emit!(sink, BufferedEvent { value: 1 });
+
+        let events = MockProcessor::new();
+        let (paused_tx, paused_rx) = std::sync::mpsc::channel();
+        let paused_tx = StdArc::new(paused_tx);
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let flushed_event_counts = Arc::new(Mutex::new(Vec::new()));
+        let inner = Arc::new(PausingReplayProcessor {
+            events: events.clone(),
+            paused: Mutex::new(Some(StdArc::downgrade(&paused_tx))),
+            release: Mutex::new(Some(release_rx)),
+            flushed_event_counts: Arc::clone(&flushed_event_counts),
+        });
+        let inner = inner.coerce::<dyn EventProcessor>(|arc| arc);
+
+        std::thread::scope(move |scope| {
+            // Keep release ownership inside the scope call frame so unwinding disconnects the
+            // initializer before `thread::scope` waits for its threads.
+            let release_tx = release_tx;
+            let (initialized_tx, initialized_rx) = std::sync::mpsc::channel();
+            let initializer = scope.spawn(move || {
+                // The published processor keeps only a weak sender, so a skipped replay cannot
+                // retain the pause channel indefinitely after initialization exits.
+                let _paused_tx = paused_tx;
+                let report = init.initialize(std::iter::once(inner));
+                initialized_tx.send(report).unwrap();
+            });
+
+            testing::recv_with_watchdog(&paused_rx).unwrap();
+
+            let (contending_tx, contending_rx) = std::sync::mpsc::channel();
+            let (flushed_tx, flushed_rx) = std::sync::mpsc::channel();
+            let flusher = scope.spawn({
+                let processor = Arc::clone(&processor);
+                move || {
+                    processor
+                        .flush_with_replay_lock(|replay| {
+                            assert!(replay.try_lock().is_none());
+                            contending_tx.send(()).unwrap();
+                            lock_or_recover(replay)
+                        })
+                        .unwrap();
+                    flushed_tx.send(()).unwrap();
+                }
+            });
+
+            testing::recv_with_watchdog(&contending_rx).unwrap();
+            assert!(matches!(initialized_rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+            assert!(matches!(flushed_rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+            assert!(flushed_event_counts.lock().is_empty());
+
+            release_tx.send(()).unwrap();
+            let report = testing::recv_with_watchdog(&initialized_rx).unwrap();
+            assert_eq!((report.replayed, report.dropped), (1, 0));
+            testing::recv_with_watchdog(&flushed_rx).unwrap();
+            initializer.join().unwrap();
+            flusher.join().unwrap();
+            assert_eq!(*flushed_event_counts.lock(), [1]);
+        });
+
+        assert_eq!(events.len(), 1);
     }
 }

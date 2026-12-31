@@ -43,20 +43,25 @@ fn resolver() -> AdversarialRouteResolver {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
 fn attacker_controlled_paths_remain_bounded_and_non_recursive() {
     let resolver = resolver();
+    // The reduced Miri workloads remain representative of long, repeated, and
+    // empty segments plus large captures while fitting the interpreter budget.
+    // Native and cargo careful runs retain the full stress sizes.
+    let large_length = if cfg!(miri) { 4 * 1024 } else { 64 * 1024 };
+    let segment_repetitions = if cfg!(miri) { 512 } else { 32 * 1024 };
+    let capture_repetitions = if cfg!(miri) { 32 } else { 64 };
 
-    let long_segment = "x".repeat(64 * 1024);
+    let long_segment = "x".repeat(large_length);
     assert!(matches!(resolver.resolve("GET", &long_segment), Err(ResolveError::NotFound(_))));
 
-    let many_segments = "/x".repeat(32 * 1024);
+    let many_segments = "/x".repeat(segment_repetitions);
     assert!(matches!(resolver.resolve("GET", &many_segments), Err(ResolveError::NotFound(_))));
 
-    let empty_segments = "/".repeat(64 * 1024);
+    let empty_segments = "/".repeat(if cfg!(miri) { 1024 } else { 64 * 1024 });
     assert!(matches!(resolver.resolve("GET", &empty_segments), Err(ResolveError::NotFound(_))));
 
-    let capture = "z".repeat(64 * 1024);
+    let capture = "z".repeat(large_length);
     let raw_path = format!("/raw/{capture}");
     match resolver.resolve("GET", &raw_path) {
         Ok(AdversarialRoute::Raw { value }) => assert_eq!(value.len(), capture.len()),
@@ -75,7 +80,7 @@ fn attacker_controlled_paths_remain_bounded_and_non_recursive() {
         other => panic!("large dynamic capture did not resolve: {other:?}"),
     }
 
-    let rest = "segment/".repeat(8 * 1024);
+    let rest = "segment/".repeat(if cfg!(miri) { 64 } else { 8 * 1024 });
     let rest_path = format!("/files/{rest}");
     match resolver.resolve("GET", &rest_path) {
         Ok(AdversarialRoute::Files { tail }) => assert_eq!(tail, rest),
@@ -105,7 +110,7 @@ fn attacker_controlled_paths_remain_bounded_and_non_recursive() {
 
     let mut template = String::new();
     let mut path = String::new();
-    for index in 0..64 {
+    for index in 0..capture_repetitions {
         let _ = write!(template, "/{{capture{index}}}");
         let _ = write!(path, "/value{index}");
     }
@@ -116,6 +121,11 @@ fn attacker_controlled_paths_remain_bounded_and_non_recursive() {
     )]);
     assert!(raw.resolve("GET", &many_segments).is_none());
     let matched = raw.resolve("GET", &path).expect("high-capture path resolves");
-    assert_eq!(matched.captures().count(), 64);
-    assert_eq!(routerama::__rt::RouteMatch::capture(&matched, "capture63"), Some("value63"));
+    assert_eq!(matched.captures().count(), capture_repetitions);
+    let final_name = format!("capture{}", capture_repetitions - 1);
+    let final_value = format!("value{}", capture_repetitions - 1);
+    assert_eq!(
+        routerama::__rt::RouteMatch::capture(&matched, &final_name),
+        Some(final_value.as_str())
+    );
 }

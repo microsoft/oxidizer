@@ -20,11 +20,8 @@ pub enum RequestFilter {
 mod tests {
     use std::fmt::Debug;
 
-    use insta::assert_debug_snapshot;
-
     use super::*;
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn assert_request_filter_type() {
         static_assertions::assert_impl_all!(
@@ -36,9 +33,8 @@ mod tests {
         );
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn request_filter_default() {
-        assert_debug_snapshot!(RequestFilter::default());
+        assert_eq!(RequestFilter::default(), RequestFilter::Https);
     }
 }

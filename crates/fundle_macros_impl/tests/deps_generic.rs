@@ -3,12 +3,14 @@
 
 #![expect(missing_docs, reason = "Test code")]
 
+use fundle_macros_impl_testing::expand_fundle_deps;
 use syn::{ItemStruct, parse_quote};
 
-mod util;
-
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn lifetimes() {
     let item: ItemStruct = parse_quote! {
         #[deps]
@@ -21,7 +23,10 @@ fn lifetimes() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn generics() {
     let item: ItemStruct = parse_quote! {
         #[deps]
@@ -34,7 +39,10 @@ fn generics() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "insta reads snapshot files from disk, which Miri isolation blocks; native and cargo careful runs verify macro expansion"
+)]
 fn generics_where() {
     let item: ItemStruct = parse_quote! {
         #[deps]

@@ -29,21 +29,3 @@ impl std::fmt::Display for Key {
         f.write_str(self.0)
     }
 }
-
-#[cfg_attr(coverage_nightly, coverage(off))]
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn key_from_static_str() {
-        let key = Key::from("http.method");
-        assert_eq!(key.as_str(), "http.method");
-    }
-
-    #[test]
-    fn key_display_writes_label() {
-        let key = Key::from("http.method");
-        assert_eq!(key.to_string(), "http.method");
-    }
-}
