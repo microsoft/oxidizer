@@ -321,7 +321,6 @@ Serde-based
 Serializers
 Spawner
 Structs
-Symcrypt
 TCP
 TLS
 TOCTOU
@@ -1279,3 +1278,12 @@ LocalBox
 multiplatform
 ractor
 compio
+cleartext
+h2c
+kibibytes
+PEM
+pem
+quantile
+quantiles
+reqwest
+VFS

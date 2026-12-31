@@ -1,0 +1,74 @@
+{
+  "bucketMappings": [
+    { "sampleMicroseconds": 0, "expectedUpperBoundMicroseconds": 0 },
+    { "sampleMicroseconds": 1, "expectedUpperBoundMicroseconds": 1 },
+    { "sampleMicroseconds": 31, "expectedUpperBoundMicroseconds": 31 },
+    { "sampleMicroseconds": 32, "expectedUpperBoundMicroseconds": 32 },
+    { "sampleMicroseconds": 33, "expectedUpperBoundMicroseconds": 33 },
+    { "sampleMicroseconds": 63, "expectedUpperBoundMicroseconds": 63 },
+    { "sampleMicroseconds": 64, "expectedUpperBoundMicroseconds": 64 },
+    { "sampleMicroseconds": 65, "expectedUpperBoundMicroseconds": 65 },
+    { "sampleMicroseconds": 127, "expectedUpperBoundMicroseconds": 127 },
+    { "sampleMicroseconds": 128, "expectedUpperBoundMicroseconds": 129 },
+    { "sampleMicroseconds": 129, "expectedUpperBoundMicroseconds": 129 },
+    { "sampleMicroseconds": 255, "expectedUpperBoundMicroseconds": 255 },
+    { "sampleMicroseconds": 256, "expectedUpperBoundMicroseconds": 259 },
+    { "sampleMicroseconds": 257, "expectedUpperBoundMicroseconds": 259 },
+    { "sampleMicroseconds": 511, "expectedUpperBoundMicroseconds": 511 },
+    { "sampleMicroseconds": 512, "expectedUpperBoundMicroseconds": 519 },
+    { "sampleMicroseconds": 513, "expectedUpperBoundMicroseconds": 519 },
+    { "sampleMicroseconds": 1000, "expectedUpperBoundMicroseconds": 1007 },
+    { "sampleMicroseconds": 10000, "expectedUpperBoundMicroseconds": 10111 },
+    {
+      "sampleMicroseconds": 18446744073709551615,
+      "expectedUpperBoundMicroseconds": 4294967295
+    }
+  ],
+  "saturatingAdditions": [
+    { "left": 0, "right": 0, "expected": 0 },
+    {
+      "left": 18446744073709551614,
+      "right": 1,
+      "expected": 18446744073709551615
+    },
+    {
+      "left": 18446744073709551615,
+      "right": 1,
+      "expected": 18446744073709551615
+    }
+  ],
+  "percentileDistribution": {
+    "stripeCount": 2,
+    "samples": [
+      { "stripe": 0, "microseconds": 0 },
+      { "stripe": 1, "microseconds": 1 },
+      { "stripe": 0, "microseconds": 31 },
+      { "stripe": 1, "microseconds": 32 },
+      { "stripe": 0, "microseconds": 33 },
+      { "stripe": 1, "microseconds": 63 },
+      { "stripe": 0, "microseconds": 64 },
+      { "stripe": 1, "microseconds": 65 },
+      { "stripe": 0, "microseconds": 127 },
+      { "stripe": 1, "microseconds": 128 },
+      { "stripe": 0, "microseconds": 129 },
+      { "stripe": 1, "microseconds": 255 },
+      { "stripe": 0, "microseconds": 256 },
+      { "stripe": 1, "microseconds": 257 },
+      { "stripe": 0, "microseconds": 511 },
+      { "stripe": 1, "microseconds": 512 },
+      { "stripe": 0, "microseconds": 513 },
+      { "stripe": 1, "microseconds": 1000 },
+      { "stripe": 0, "microseconds": 10000 },
+      { "stripe": 1, "microseconds": 100000 }
+    ],
+    "expected": {
+      "p50Microseconds": 129,
+      "p90Microseconds": 1007,
+      "p95Microseconds": 10111,
+      "p99Microseconds": 100000,
+      "p999Microseconds": 100000,
+      "maximumMicroseconds": 100000,
+      "samples": 20
+    }
+  }
+}
