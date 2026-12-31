@@ -228,7 +228,7 @@ and servers based on [`hyper`][__link37] like [`reqwest`][__link38].
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/templated_uri">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbNdxB6nagHlwbk8WZL_ePQ_wb9I5Hwj1GbIobpVJC3hRnz0ZhZIKCZGh0dHBlMS41LjCCbXRlbXBsYXRlZF91cmllMC44LjE
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbNdxB6nagHlwbk8WZL_ePQ_wb9I5Hwj1GbIobpVJC3hRnz0ZhZIKCZGh0dHBlMS42LjCCbXRlbXBsYXRlZF91cmllMC44LjE
  [__link0]: https://docs.rs/templated_uri/0.8.1/templated_uri/?search=Uri
  [__link1]: https://docs.rs/templated_uri/0.8.1/templated_uri/?search=BaseUri
  [__link10]: https://docs.rs/templated_uri/0.8.1/templated_uri/?search=EscapedString
@@ -259,7 +259,7 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link33]: https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2.3
  [__link34]: https://docs.rs/http/latest/http/
  [__link35]: https://docs.rs/templated_uri/0.8.1/templated_uri/?search=Uri
- [__link36]: https://docs.rs/http/1.5.0/http/?search=Uri
+ [__link36]: https://docs.rs/http/1.6.0/http/?search=Uri
  [__link37]: https://docs.rs/hyper/latest/hyper/
  [__link38]: https://docs.rs/reqwest/latest/reqwest/
  [__link4]: https://docs.rs/templated_uri/0.8.1/templated_uri/?search=BasePath

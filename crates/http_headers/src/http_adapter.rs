@@ -44,7 +44,7 @@ impl FieldSource for HeaderMap {
     fn contains(&self, name: &'static FieldName) -> bool {
         match name.http_name() {
             Some(http_name) => self.contains_key(http_name),
-            None => self.contains_key(custom_http_name(name)),
+            None => self.contains_key(HeaderName::from_static(name.as_str())),
         }
     }
 
@@ -55,7 +55,7 @@ impl FieldSource for HeaderMap {
         // custom typed name supplies validated static bytes without allocation.
         match name.http_name() {
             Some(http_name) => FieldLines::from_http(name, self.get_all(http_name)),
-            None => FieldLines::from_http(name, self.get_all(custom_http_name(name))),
+            None => FieldLines::from_http(name, self.get_all(HeaderName::from_static(name.as_str()))),
         }
     }
 }
@@ -117,7 +117,7 @@ impl FieldSink for HeaderMap {
                 drop(self.remove(http_name));
             }
             None => {
-                drop(self.remove(custom_http_name(name)));
+                drop(self.remove(HeaderName::from_static(name.as_str())));
             }
         }
     }
@@ -171,19 +171,7 @@ impl_http_message!(Response);
 fn http_name(name: &'static FieldName) -> HeaderName {
     match name.http_name() {
         Some(known) => known.clone(),
-        None => custom_http_name(name),
-    }
-}
-
-/// Converts a custom static [`FieldName`] into an `http::HeaderName` without
-/// panicking on `http`-admitted `"` bytes.
-fn custom_http_name(name: &'static FieldName) -> HeaderName {
-    let text = name.as_str();
-    if text.as_bytes().contains(&b'"') {
-        HeaderName::from_lowercase(text.as_bytes())
-            .expect("custom FieldName values containing `\"` are only constructed from validated lowercase http::HeaderName bytes")
-    } else {
-        HeaderName::from_static(text)
+        None => HeaderName::from_static(name.as_str()),
     }
 }
 

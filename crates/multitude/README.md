@@ -534,7 +534,7 @@ including a custom DST with a trait-object tail.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/multitude">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb3f6d9_rhLP8b0RmD6DQGHGgblP9P2T68U-QbNtnZnwYWezthZIaCaGJ5dGVtdWNrZjEuMjUuMoJlYnl0ZXNmMS4xMi4xgmhieXRlc2J1ZmYwLjE2LjKCaW11bHRpdHVkZWYwLjE2LjKCZXNlcmRlZzEuMC4yMjiCaHplcm9jb3B5ZjAuOC42Mw
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb3f6d9_rhLP8b0RmD6DQGHGgblP9P2T68U-QbNtnZnwYWezthZIaCaGJ5dGVtdWNrZjEuMjUuMoJlYnl0ZXNmMS4xMi4ygmhieXRlc2J1ZmYwLjE2LjKCaW11bHRpdHVkZWYwLjE2LjKCZXNlcmRlZzEuMC4yMzCCaHplcm9jb3B5ZjAuOC42Ng
  [__link0]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena
  [__link1]: https://docs.rs/multitude/0.16.2/multitude/?search=Arc
  [__link10]: https://docs.rs/multitude/0.16.2/multitude/?search=strings::String
@@ -556,7 +556,7 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link114]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena::deserialize_json
  [__link115]: https://crates.io/crates/widestring
  [__link116]: https://docs.rs/multitude/0.16.2/multitude/?search=zerocopy::ZerocopyView
- [__link117]: https://docs.rs/zerocopy/0.8.63/zerocopy/?search=FromZeros
+ [__link117]: https://docs.rs/zerocopy/0.8.66/zerocopy/?search=FromZeros
  [__link118]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena::zerocopy
  [__link119]: https://docs.rs/multitude/0.16.2/multitude/?search=bytemuck::BytemuckView
  [__link12]: https://docs.rs/multitude/0.16.2/multitude/?search=vec::Vec
@@ -565,7 +565,7 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link122]: https://doc.rust-lang.org/stable/std/convert/trait.From.html
  [__link123]: https://docs.rs/multitude/0.16.2/multitude/?search=Arc
  [__link124]: https://docs.rs/multitude/0.16.2/multitude/?search=Arc
- [__link125]: https://docs.rs/bytes/1.12.1/bytes/?search=Bytes
+ [__link125]: https://docs.rs/bytes/1.12.2/bytes/?search=Bytes
  [__link126]: https://docs.rs/bytesbuf/0.16.2/bytesbuf/?search=mem::Memory
  [__link127]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena
  [__link128]: https://docs.rs/bytesbuf/0.16.2/bytesbuf/?search=BytesBuf
@@ -668,5 +668,5 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link95]: https://docs.rs/multitude/0.16.2/multitude/?search=strings::Utf16String::into_boxed_utf16_str
  [__link96]: https://docs.rs/multitude/0.16.2/multitude/?search=de::DeserializeIn
  [__link97]: https://docs.rs/multitude/0.16.2/multitude/?search=Arena
- [__link98]: https://docs.rs/serde/1.0.228/serde/?search=Deserialize
+ [__link98]: https://docs.rs/serde/1.0.230/serde/?search=Deserialize
  [__link99]: https://docs.rs/multitude/0.16.2/multitude/?search=de::DeserializeIn

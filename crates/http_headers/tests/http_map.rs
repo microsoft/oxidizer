@@ -297,18 +297,18 @@ fn validated_map_uses_optimized_token_list_decoders() {
 }
 
 #[test]
-fn custom_http_header_name_with_quote_does_not_panic_in_map_adapter() {
-    static QUOTE_NAME: LazyLock<FieldName> = LazyLock::new(|| FieldName::from(http::HeaderName::from_lowercase(b"x\"y").unwrap()));
-    let quote_name: &'static FieldName = &QUOTE_NAME;
+fn custom_http_header_name_works_in_map_adapter() {
+    static CUSTOM_NAME: LazyLock<FieldName> = LazyLock::new(|| FieldName::from(http::HeaderName::from_static("x-custom-http")));
+    let custom_name: &'static FieldName = &CUSTOM_NAME;
     let mut map = HeaderMap::new();
-    map.set_values(quote_name, EncodedValues::single(FieldValue::from_static("ok")))
+    map.set_values(custom_name, EncodedValues::single(FieldValue::from_static("ok")))
         .unwrap();
-    assert_eq!(map.lines(quote_name).unwrap().len(), 1);
-    assert_eq!(map.lines(quote_name).unwrap().repeated().next().unwrap().as_bytes(), b"ok");
-    map.set_encoded(quote_name, FieldValueRef::new(b"updated")).unwrap();
-    assert_eq!(map.lines(quote_name).unwrap().repeated().next().unwrap().as_bytes(), b"updated");
-    map.remove_values(quote_name);
-    assert!(map.lines(quote_name).is_none());
+    assert_eq!(map.lines(custom_name).unwrap().len(), 1);
+    assert_eq!(map.lines(custom_name).unwrap().repeated().next().unwrap().as_bytes(), b"ok");
+    map.set_encoded(custom_name, FieldValueRef::new(b"updated")).unwrap();
+    assert_eq!(map.lines(custom_name).unwrap().repeated().next().unwrap().as_bytes(), b"updated");
+    map.remove_values(custom_name);
+    assert!(map.lines(custom_name).is_none());
 }
 
 #[test]
