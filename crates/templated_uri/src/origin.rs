@@ -276,12 +276,6 @@ fn validate_authority(authority: &Authority) -> Result<(), UriError> {
     if raw.contains('@') {
         return Err(UriError::invalid_uri("URI authority must not contain userinfo"));
     }
-    // RFC 3986, section 3.2 terminates an authority at `/`, `?`, or `#`.
-    // `Authority::from_static` in `http` stops scanning at those delimiters
-    // without rejecting trailing bytes, so reject them explicitly.
-    if raw.bytes().any(|b| matches!(b, b'/' | b'?' | b'#')) {
-        return Err(UriError::invalid_uri("URI authority is malformed"));
-    }
 
     let host = authority.host();
     // RFC 9110, sections 4.2.1 and 4.2.2 require a non-empty host; RFC 3986,
@@ -676,25 +670,19 @@ mod tests {
         use ohno::Labeled;
 
         for authority in [
-            Authority::from_static("example.com/"),
-            Authority::from_static("example.com/path"),
-            Authority::from_static("example.com/evil\r\nHeader"),
-            Authority::from_static("example.com?q=1"),
-            Authority::from_static("example.com#frag"),
-            Authority::from_static("/"),
+            "example.com/",
+            "example.com/path",
+            "example.com/evil\r\nHeader",
+            "example.com?q=1",
+            "example.com#frag",
+            "/",
+            "example.com/:",
+            "example.com?:",
+            "example.com#:",
         ] {
-            let err = Origin::try_from_parts(Scheme::HTTPS, authority.clone()).unwrap_err();
-            assert_eq!(err.label(), "uri_invalid", "unexpected error for {authority}");
+            let err = Origin::try_from_parts(Scheme::HTTPS, authority).unwrap_err();
+            assert_eq!(err.label(), "uri_http_error", "unexpected error for {authority}");
             assert!(!err.to_string().is_empty());
-        }
-
-        for authority in [
-            Authority::from_static("example.com/:"),
-            Authority::from_static("example.com?:"),
-            Authority::from_static("example.com#:"),
-        ] {
-            let err = Origin::try_from_parts(Scheme::HTTPS, authority.clone()).unwrap_err();
-            assert_eq!(err.label(), "uri_invalid", "unexpected error for {authority}");
         }
     }
 

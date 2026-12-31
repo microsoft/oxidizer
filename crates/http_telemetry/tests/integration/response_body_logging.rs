@@ -133,7 +133,7 @@ fn body_is_logged_when_media_types_cover_content_type() {
             if let Some(content_type) = content_type {
                 request
                     .headers_mut()
-                    .insert(CONTENT_TYPE, HeaderValue::from_str(content_type).unwrap());
+                    .insert(CONTENT_TYPE, HeaderValue::from_bytes(content_type.as_bytes()).unwrap());
             }
             request
         })
