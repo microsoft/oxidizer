@@ -769,8 +769,8 @@ fn component_validators_match_the_full_parser_without_delimiter_reinterpretation
     for candidate in candidates {
         let path = format!("/a{candidate}");
         let wire = format!("https://host{path}");
-        let expected =
-            fluent_uri::Uri::parse(&wire).is_ok_and(|uri| uri.path().as_str() == path && uri.query().is_none() && uri.fragment().is_none());
+        let expected = fluent_uri::UriRef::parse(wire.as_str())
+            .is_ok_and(|uri| uri.path().as_str() == path && uri.query().is_none() && uri.fragment().is_none());
         let authority = UriAuthority::new(None, "host", None).unwrap();
         assert_eq!(
             LocationOwned::from_components(Some("https"), Some(authority), &path, None, None).is_ok(),
@@ -779,7 +779,7 @@ fn component_validators_match_the_full_parser_without_delimiter_reinterpretation
         );
 
         let wire = format!("https://host/?{candidate}");
-        let expected = fluent_uri::Uri::parse(&wire)
+        let expected = fluent_uri::UriRef::parse(wire.as_str())
             .is_ok_and(|uri| uri.query().is_some_and(|query| query.as_str() == candidate) && uri.fragment().is_none());
         assert_eq!(
             LocationOwned::from_components(Some("https"), Some(authority), "/", Some(&candidate), None).is_ok(),
@@ -788,7 +788,8 @@ fn component_validators_match_the_full_parser_without_delimiter_reinterpretation
         );
 
         let wire = format!("https://host/#{candidate}");
-        let expected = fluent_uri::Uri::parse(&wire).is_ok_and(|uri| uri.fragment().is_some_and(|fragment| fragment.as_str() == candidate));
+        let expected =
+            fluent_uri::UriRef::parse(wire.as_str()).is_ok_and(|uri| uri.fragment().is_some_and(|fragment| fragment.as_str() == candidate));
         assert_eq!(
             LocationOwned::from_components(Some("https"), Some(authority), "/", None, Some(&candidate)).is_ok(),
             expected,
@@ -796,9 +797,9 @@ fn component_validators_match_the_full_parser_without_delimiter_reinterpretation
         );
 
         let wire = format!("//{candidate}@host");
-        let expected = fluent_uri::Uri::parse(&wire).is_ok_and(|uri| {
+        let expected = fluent_uri::UriRef::parse(wire.as_str()).is_ok_and(|uri| {
             uri.authority().is_some_and(|authority| {
-                authority.userinfo().is_some_and(|userinfo| userinfo.as_str() == candidate) && authority.host().as_str() == "host"
+                authority.userinfo().is_some_and(|userinfo| userinfo.as_str() == candidate) && authority.host() == "host"
             }) && uri.path().as_str().is_empty()
                 && uri.query().is_none()
                 && uri.fragment().is_none()
@@ -810,10 +811,10 @@ fn component_validators_match_the_full_parser_without_delimiter_reinterpretation
         );
 
         let wire = format!("//{candidate}");
-        let expected = fluent_uri::Uri::parse(&wire).is_ok_and(|uri| {
-            uri.authority().is_some_and(|authority| {
-                authority.userinfo().is_none() && authority.host().as_str() == candidate && authority.port().is_none()
-            }) && uri.path().as_str().is_empty()
+        let expected = fluent_uri::UriRef::parse(wire.as_str()).is_ok_and(|uri| {
+            uri.authority()
+                .is_some_and(|authority| authority.userinfo().is_none() && authority.host() == candidate && authority.port().is_none())
+                && uri.path().as_str().is_empty()
                 && uri.query().is_none()
                 && uri.fragment().is_none()
         });
@@ -821,7 +822,7 @@ fn component_validators_match_the_full_parser_without_delimiter_reinterpretation
 
         let scheme = format!("s{candidate}");
         let wire = format!("{scheme}:");
-        let expected = fluent_uri::Uri::parse(&wire)
+        let expected = fluent_uri::UriRef::parse(wire.as_str())
             .is_ok_and(|uri| uri.scheme().is_some_and(|parsed| parsed.as_str() == scheme) && uri.path().as_str().is_empty());
         assert_eq!(
             LocationOwned::from_components(Some(&scheme), None, "", None, None).is_ok(),
@@ -831,16 +832,16 @@ fn component_validators_match_the_full_parser_without_delimiter_reinterpretation
 
         let host = format!("[v1.{candidate}]");
         let wire = format!("//{host}");
-        let expected = fluent_uri::Uri::parse(&wire).is_ok_and(|uri| {
+        let expected = fluent_uri::UriRef::parse(wire.as_str()).is_ok_and(|uri| {
             uri.authority()
-                .is_some_and(|authority| authority.host().as_str() == host && authority.port().is_none())
+                .is_some_and(|authority| authority.host() == host && authority.port().is_none())
         });
         assert_eq!(UriAuthority::new(None, &host, None).is_ok(), expected, "IPvFuture {candidate:?}");
 
         let wire = format!("//host:{candidate}");
-        let expected = fluent_uri::Uri::parse(&wire).is_ok_and(|uri| {
+        let expected = fluent_uri::UriRef::parse(wire.as_str()).is_ok_and(|uri| {
             uri.authority()
-                .is_some_and(|authority| authority.port() == Some(candidate.as_str()))
+                .is_some_and(|authority| authority.port().is_some_and(|port| port.as_str() == candidate))
                 && uri.path().as_str().is_empty()
                 && uri.query().is_none()
                 && uri.fragment().is_none()

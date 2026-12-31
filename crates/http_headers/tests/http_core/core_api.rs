@@ -136,7 +136,7 @@ fn publicly_constructible_names_convert_without_panicking() {
             FieldName::from_static("x-trace-id"),
             FieldName::try_from_bytes(b"X-Vendor-Field").expect("valid name"),
             FieldName::try_from_bytes(vec![b'a'; longest_sample]).expect("valid name"),
-            FieldName::from(&HeaderName::from_lowercase(b"x\"y").expect("http admits `\"`")),
+            FieldName::from(&HeaderName::from_static("x-from-http")),
         ])
         .collect::<Vec<_>>();
 
@@ -151,17 +151,15 @@ fn publicly_constructible_names_convert_without_panicking() {
 }
 
 #[test]
-fn http_names_holding_a_quote_convert_without_panicking() {
-    let quoted = HeaderName::from_lowercase(b"x\"y").expect("http admits `\"`");
-    let converted = FieldName::from(&quoted);
-    assert_eq!(converted.as_str(), "x\"y");
+fn custom_http_names_convert_without_panicking() {
+    let custom = HeaderName::from_static("x-custom-http");
+    let converted = FieldName::from(&custom);
+    assert_eq!(converted.as_str(), "x-custom-http");
     assert_eq!(converted.index(), None);
-    assert_eq!(FieldName::from(quoted.clone()), converted);
+    assert_eq!(FieldName::from(custom.clone()), converted);
 
-    assert_eq!(HeaderName::from(&converted), quoted);
-    assert_eq!(converted.try_to_http_header_name().expect("round trips"), quoted);
-
-    FieldName::try_from_bytes(b"x\"y").expect_err("this crate's own parser rejects `\"`");
+    assert_eq!(HeaderName::from(&converted), custom);
+    assert_eq!(converted.try_to_http_header_name().expect("round trips"), custom);
 }
 
 #[test]

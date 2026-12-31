@@ -991,14 +991,7 @@ impl<'de> Deserialize<'de> for FieldName {
             }
 
             fn visit_str<E: SerdeError>(self, v: &str) -> Result<Self::Value, E> {
-                if let Ok(name) = FieldName::try_from_bytes(v) {
-                    return Ok(name);
-                }
-                #[cfg(any(test, feature = "http"))]
-                if let Ok(name) = http::HeaderName::from_lowercase(v.as_bytes()) {
-                    return Ok(FieldName::from(name));
-                }
-                Err(E::custom(crate::InvalidFieldName::new()))
+                FieldName::try_from_bytes(v).map_err(E::custom)
             }
         }
 

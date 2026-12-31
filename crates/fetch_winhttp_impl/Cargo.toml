@@ -61,7 +61,7 @@ bytesbuf = { workspace = true }
 bytesbuf_io = { workspace = true }
 events_once = { workspace = true }
 fetch = { workspace = true }
-futures = { workspace = true, features = ["std"], optional = true }
+futures = { workspace = true, features = ["executor", "std"], optional = true }
 h3 = { workspace = true, optional = true }
 h3-quinn = { workspace = true, optional = true }
 http = { workspace = true }
@@ -110,7 +110,7 @@ windows = { workspace = true, features = [
 [target.'cfg(windows)'.dev-dependencies]
 bytes = { workspace = true }
 future_assert = { path = "../future_assert" }
-futures = { workspace = true, features = ["std"] }
+futures = { workspace = true, features = ["executor", "std"] }
 h3 = { workspace = true }
 h3-quinn = { workspace = true }
 http-body-util = { workspace = true }

@@ -172,11 +172,6 @@ macro_rules! known_headers {
         /// a locally constructed name cannot be used at that boundary. Use
         /// the container's native API for dynamic name operations.
         ///
-        /// When the `http` feature is enabled, conversions from `http::HeaderName`
-        /// and Serde deserialization intentionally admit lowercase names
-        /// containing `"` that `http`'s HTTP/2 table accepts, whereas
-        /// [`FieldName::try_from_bytes`] enforces strict RFC 9110 `tchar` tokens.
-        ///
         /// # Examples
         ///
         /// ```rust
@@ -616,13 +611,10 @@ impl FieldName {
         self.as_str().as_bytes()
     }
 
-    /// Creates a name from bytes another HTTP implementation already
-    /// validated as a lowercase field name.
+    /// Creates a name from bytes `http::HeaderName` already validated as a
+    /// lowercase RFC 9110 field name.
     ///
-    /// The bytes are recognized but never revalidated. The `http` crate
-    /// accepts one byte this crate's own parser does not — `"`, which its
-    /// HTTP/2 name table admits — so revalidating a name that crate produced
-    /// would reject a name it considers valid.
+    /// The bytes are recognized without revalidating them.
     #[cfg(any(test, feature = "http"))]
     fn from_validated_lowercase(name: &str) -> Self {
         Self::known_from_bytes(name.as_bytes()).unwrap_or_else(|| Self::Custom(CustomFieldName(Arc::from(name))))
@@ -655,12 +647,7 @@ impl FieldName {
         if let Some(known) = self.http_name() {
             return Ok(known.clone());
         }
-        let bytes = self.as_bytes();
-        http::HeaderName::from_bytes(bytes)
-            // A name that came from the `http` crate can hold `"`, which only
-            // that crate's HTTP/2 table accepts.
-            .or_else(|_invalid| http::HeaderName::from_lowercase(bytes))
-            .map_err(|_invalid| InvalidFieldName::new())
+        http::HeaderName::from_bytes(self.as_bytes()).map_err(|_invalid| InvalidFieldName::new())
     }
 }
 
@@ -836,14 +823,9 @@ mod http_conversions {
     ///
     /// [`CustomFieldName`] has a private inner representation, so it is built
     /// only by this crate's own constructors, each of which enforces a bounded
-    /// (at most 65,535 bytes) lowercase name representable by
-    /// `http::HeaderName`. Strict construction through
-    /// [`FieldName::try_from_bytes`] and [`FieldName::from_static`]
-    /// intentionally enforces the stricter RFC 9110 token grammar, while
-    /// [`From<&http::HeaderName>`] preserves lowercase names already validated
-    /// by `http` (including `"`). No name a caller can construct reaches this,
-    /// and in-crate code that built one would have broken the type's
-    /// invariant.
+    /// (at most 65,535 bytes) lowercase RFC 9110 token representable by
+    /// `http::HeaderName`. No name a caller can construct reaches this, and
+    /// in-crate code that built one would have broken the type's invariant.
     #[expect(
         clippy::panic,
         reason = "an infallible conversion cannot report a broken in-crate invariant any other way"

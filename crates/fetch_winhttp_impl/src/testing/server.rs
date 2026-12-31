@@ -415,7 +415,9 @@ impl TestServer {
             |certificate_names| {
                 let CertifiedKey { cert, signing_key } = generate_simple_self_signed(certificate_names).unwrap();
                 let private_key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(signing_key.serialize_der()));
-                ServerConfig::builder()
+                ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+                    .with_safe_default_protocol_versions()
+                    .unwrap()
                     .with_no_client_auth()
                     .with_single_cert(vec![cert.der().clone()], private_key)
                     .unwrap()

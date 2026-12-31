@@ -172,7 +172,7 @@ the number of distinct strings is bounded by the 4-byte handle (approximately
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/internity">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbj0Z_EZ7O_tIbP0DJZacUVXwb3sG3ZA9s8ysbN8BvqvbiFOphZIKCaWludGVybml0eWUwLjMuNIJlc2VyZGVnMS4wLjIyOA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbj0Z_EZ7O_tIbP0DJZacUVXwb3sG3ZA9s8ysbN8BvqvbiFOphZIKCaWludGVybml0eWUwLjMuNIJlc2VyZGVnMS4wLjIzMA
  [__link0]: https://github.com/microsoft/oxidizer/blob/main/crates/internity/docs/PERF.md
  [__link1]: https://github.com/microsoft/oxidizer/blob/main/crates/internity/docs/COMPARISON.md
  [__link10]: https://doc.rust-lang.org/stable/core/?search=hash::BuildHasher
@@ -190,7 +190,7 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link21]: https://docs.rs/internity/0.3.4/internity/?search=LocalLexicon
  [__link22]: https://docs.rs/internity/0.3.4/internity/?search=LocalLexicon::freeze
  [__link23]: https://docs.rs/internity/0.3.4/internity/?search=Sym
- [__link24]: https://docs.rs/serde/1.0.228/serde/?search=Serialize
+ [__link24]: https://docs.rs/serde/1.0.230/serde/?search=Serialize
  [__link25]: https://docs.rs/internity/0.3.4/internity/?search=se::SerializeIn
  [__link26]: https://docs.rs/internity/0.3.4/internity/?search=de::DeserializeIn
  [__link27]: https://docs.rs/internity/0.3.4/internity/?search=Reader

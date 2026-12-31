@@ -6,7 +6,7 @@
 use std::num::NonZeroUsize;
 use std::ops::Range;
 
-use fluent_uri::Uri;
+use fluent_uri::UriRef;
 use http_headers_simd::find_either;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -19,13 +19,13 @@ pub(super) struct ComponentRanges {
 }
 
 impl ComponentRanges {
-    pub(super) fn from_parsed(parsed: &Uri<&str>) -> Self {
+    pub(super) fn from_parsed(parsed: &UriRef<&str>) -> Self {
         let scheme_end = parsed.scheme().and_then(|scheme| NonZeroUsize::new(scheme.as_str().len()));
         let prefix_end = scheme_end.map_or(0, |end| end.get() + 1);
         let authority_host = parsed.authority().map(|authority| {
             let start = prefix_end + 2;
             let host_start = start + authority.userinfo().map_or(0, |userinfo| userinfo.as_str().len() + 1);
-            host_start..host_start + authority.host().as_str().len()
+            host_start..host_start + authority.host().len()
         });
         let path_start = prefix_end + parsed.authority().map_or(0, |authority| 2 + authority.as_str().len());
         let path_end = path_start + parsed.path().as_str().len();

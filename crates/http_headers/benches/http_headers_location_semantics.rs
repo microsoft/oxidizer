@@ -11,7 +11,7 @@ use std::hint::black_box;
 use std::sync::OnceLock;
 
 use criterion::{BatchSize, Criterion};
-use fluent_uri::Uri;
+use fluent_uri::UriRef;
 use http::{HeaderMap, HeaderValue};
 use http_headers::headers::{Location, LocationOwned, LocationView, UriReference};
 use http_headers::{DecodeError, DecodeErrorKind, DecodeMode, FieldName, FieldValue, SingleValueField};
@@ -64,7 +64,7 @@ fn old_decode(value: &FieldValue) -> Result<&str, DecodeError> {
     }
     let text = std::str::from_utf8(value.as_bytes()).map_err(|_invalid| invalid())?;
     i32::try_from(text.len()).map_err(|_invalid| invalid())?;
-    Uri::parse(text).map_err(|_invalid| invalid())?;
+    UriRef::parse(text).map_err(|_invalid| invalid())?;
     Ok(text)
 }
 
@@ -78,12 +78,12 @@ fn observe(uri: UriReference<'_>) -> usize {
         + uri.fragment().map_or(0, str::len)
 }
 
-fn observe_caller(uri: &Uri<&str>) -> usize {
+fn observe_caller(uri: &UriRef<&str>) -> usize {
     uri.scheme().map_or(0, |scheme| scheme.as_str().len())
         + uri.authority().map_or(0, |authority| {
             authority.userinfo().map_or(0, |userinfo| userinfo.as_str().len())
-                + authority.host().as_str().len()
-                + authority.port().map_or(0, str::len)
+                + authority.host().len()
+                + authority.port().map_or(0, |port| port.as_str().len())
         })
         + uri.path().as_str().len()
         + uri.query().map_or(0, |query| query.as_str().len())
@@ -99,7 +99,7 @@ fn structured_reads<const READS: usize>(value: FieldValue) -> (usize, FieldValue
 
 fn caller_reads<const READS: usize>(value: FieldValue) -> (usize, FieldValue) {
     let text = old_decode(black_box(&value)).expect("valid fixture");
-    let uri = Uri::parse(black_box(text)).expect("validated reference");
+    let uri = UriRef::parse(black_box(text)).expect("validated reference");
     let sum = (0..READS).map(|_| black_box(observe_caller(black_box(&uri)))).sum();
     (sum, value)
 }

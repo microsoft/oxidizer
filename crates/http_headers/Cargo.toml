@@ -65,14 +65,14 @@ serde = ["dep:serde"]
 base64 = { workspace = true, optional = true, features = ["std"] }
 bytes = { workspace = true, features = ["std"] }
 compact_str = { workspace = true, optional = true, features = ["std"] }
-fluent-uri = { workspace = true, optional = true, features = ["ipv_future"] }
+fluent-uri = { workspace = true, optional = true }
 http = { workspace = true, optional = true }
 http_headers_simd = { workspace = true, features = ["std"] }
 httpdate = { workspace = true, optional = true }
 idna = { workspace = true, optional = true, features = ["compiled_data", "std"] }
 itoa = { workspace = true }
 serde = { workspace = true, optional = true, features = ["std"] }
-sha1 = { workspace = true, optional = true, features = ["std"] }
+sha1 = { workspace = true, optional = true }
 smallvec = { workspace = true, features = ["const_new"] }
 zeroize = { workspace = true, features = ["alloc"] }
 
@@ -84,7 +84,7 @@ base64 = { workspace = true, features = ["std"] }
 bolero = { workspace = true, features = ["std"] }
 compact_str = { workspace = true, features = ["std"] }
 criterion = { workspace = true }
-fluent-uri = { workspace = true, features = ["ipv_future"] }
+fluent-uri = { workspace = true }
 headers = { workspace = true }
 http = { workspace = true }
 http_headers_simd = { workspace = true, features = ["private-test-util", "std"] }
@@ -95,7 +95,7 @@ metabench = { path = "../metabench" }
 paste = { workspace = true }
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true, features = ["std"] }
-sha1 = { workspace = true, features = ["std"] }
+sha1 = { workspace = true }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "time"] }
 tower = { workspace = true, features = ["util"] }
 

@@ -135,7 +135,9 @@ pub(super) mod startup_test_util {
     }
 
     pub(in super::super) fn tls_config() -> rustls::ServerConfig {
-        rustls::ServerConfig::builder()
+        rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_no_client_auth()
             .with_cert_resolver(Arc::new(rustls::server::ResolvesServerCertUsingSni::new()))
     }
