@@ -1,0 +1,9 @@
+---
+source: crates/coseva_macros_impl/tests/coseva_macros_impl_entry_points.rs
+description: "// Copyright (c) Microsoft Corporation.\n// Licensed under the MIT License.\n\n//! `parse_with` requires a string value naming a function path.\n\nuse coseva::encoding::CsvDecode;\n\n#[derive(CsvDecode)]\nstruct Row {\n    #[csv(parse_with)]\n    value: u32,\n}\n"
+---
+::core::compile_error! {
+    "expected `=`"
+}
+
+span 20..21 in "    #[csv(parse_with)]": ")"

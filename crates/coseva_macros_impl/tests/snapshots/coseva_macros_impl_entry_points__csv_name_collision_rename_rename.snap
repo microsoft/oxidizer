@@ -1,0 +1,9 @@
+---
+source: crates/coseva_macros_impl/tests/coseva_macros_impl_entry_points.rs
+description: "// Copyright (c) Microsoft Corporation.\n// Licensed under the MIT License.\n\n//! Two fields renamed to the same CSV name are rejected because they resolve\n//! to the same column name and make typed header matching ambiguous.\n\nuse coseva::encoding::CsvEncode;\n\n#[derive(CsvEncode)]\nstruct Row {\n    #[csv(rename = \"shared\")]\n    a: String,\n    #[csv(rename = \"shared\")]\n    b: String,\n}\n"
+---
+::core::compile_error! {
+    "the CSV name `shared` is already used by field `a`, making typed header matching ambiguous; give one of them a distinct `#[csv(rename = \"...\")]`"
+}
+
+span 7..13 in "    b: String,": "String"

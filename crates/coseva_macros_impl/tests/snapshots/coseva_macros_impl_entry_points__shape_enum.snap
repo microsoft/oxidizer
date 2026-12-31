@@ -1,0 +1,9 @@
+---
+source: crates/coseva_macros_impl/tests/coseva_macros_impl_entry_points.rs
+description: "// Copyright (c) Microsoft Corporation.\n// Licensed under the MIT License.\n\n//! Enums are not a supported derive shape.\n\nuse coseva::encoding::CsvDecode;\n\n#[derive(CsvDecode)]\nenum Choice {\n    A,\n    B,\n}\n"
+---
+::core::compile_error! {
+    "CsvDecode/CsvEncode cannot be derived for enums"
+}
+
+span 12..29 in "enum Choice {\n    A,\n    B,\n}": "{\n    A,\n    B,\n}"
