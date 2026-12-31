@@ -255,7 +255,7 @@ performables_testing = { path = "crates/performables_testing", default-features 
 pin-project = { version = "1.1.8", default-features = false }
 pin-project-lite = { version = "0.2.13", default-features = false }
 # Like ohno, use the published version shared with an external consumer (events_once).
-plurality = { default-features = false, version = "0.2.4" }
+plurality = { default-features = false, version = "0.3.0" }
 plurality_testing = { path = "crates/plurality_testing", default-features = false }
 postcard = { version = "1.1.3", default-features = false, features = ["use-std"] }
 prettyplease = { version = "0.3.0", default-features = false }
