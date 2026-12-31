@@ -43,7 +43,7 @@ scenario is not supported. This API is permanently unstable (`0.x`).
 
 ## DNS
 
-`fetch_mio` can connect to both DNS names and IP addresses.
+`fetch_mio` can connect to both Domain Name System (DNS) names and IP addresses.
 Any necessary DNS resolution is performed by `fetch_mio`.
 
 For host names that resolve to multiple addresses, `fetch_mio` staggers
@@ -51,6 +51,12 @@ connection attempts so it can try a later address while an earlier attempt is
 still pending. See [Staggered Happy Eyeballs loop and immediate
 cancellation](implementation.md#staggered-happy-eyeballs-loop-and-immediate-cancellation)
 for the pacing rules.
+
+The blocking name resolution and Layer-4 TCP Happy Eyeballs subset in `fetch_mio`
+reflect the current TCP-only connector boundary. Whether DNS resolution and full
+multi-protocol connection racing move above raw TCP is an open `fetch` 1.0
+stabilization question. See [Connection orchestration and transport-layer
+boundaries](../../fetch/docs/stabilization.md#9-connection-orchestration-and-transport-layer-boundaries).
 
 ## Scheme validation
 
