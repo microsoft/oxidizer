@@ -311,7 +311,7 @@ dependencies = [
  "ohno 0.5.4",
  "performables",
  "pin-project",
- "plurality 0.2.4",
+ "plurality 0.3.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "rallocator",
  "scopeguard",
  "seismograph",
@@ -340,7 +340,7 @@ dependencies = [
  "ohno 0.5.4",
  "performables",
  "pin-project",
- "plurality 0.2.4",
+ "plurality 0.3.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "seismograph",
  "seismograph_runtime",
  "static_assertions",
@@ -963,7 +963,7 @@ dependencies = [
  "new_zealand",
  "nm",
  "performables",
- "plurality 0.2.4",
+ "plurality 0.3.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "seismograph",
  "seismograph_io",
  "smallvec",
@@ -1926,7 +1926,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1961,7 +1961,7 @@ version = "0.5.42"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a528948601e05cc2312f16c46b175487eff75191bdae39b957dd2bbb069a4b17"
 dependencies = [
- "plurality 0.2.4",
+ "plurality 0.2.6",
 ]
 
 [[package]]
@@ -2236,7 +2236,7 @@ dependencies = [
  "observed_testing",
  "ohno 0.5.4",
  "performables",
- "plurality 0.2.4",
+ "plurality 0.3.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "quinn",
  "rcgen",
  "recoverable",
@@ -3451,7 +3451,7 @@ dependencies = [
  "criterion",
  "futures",
  "pin-project-lite",
- "plurality 0.2.4",
+ "plurality 0.3.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "static_assertions",
  "tokio",
  "tower",
@@ -4739,9 +4739,9 @@ dependencies = [
 
 [[package]]
 name = "plurality"
-version = "0.2.4"
+version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01e9a72bf2bc783e1e3ccfbf43f55070bae7f3c8bbcb7e643897f979e1f2250f"
+checksum = "7eb98d5576719a08d55777e6387edab2514695883f322c3cdd0f7b958d5059ca"
 dependencies = [
  "allocator-api2 0.4.0",
  "loom",
@@ -4767,6 +4767,16 @@ dependencies = [
  "slab",
  "slotmap",
  "static_assertions",
+]
+
+[[package]]
+name = "plurality"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a39bb8ec7ecb85e698cc7c86e83e3a5b4d0cf3c21d3d930339c5569a508b270f"
+dependencies = [
+ "allocator-api2 0.4.0",
+ "loom",
 ]
 
 [[package]]
@@ -5136,7 +5146,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5647,7 +5657,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5704,7 +5714,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -6308,10 +6318,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7201,7 +7211,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
