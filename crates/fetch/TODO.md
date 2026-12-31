@@ -30,20 +30,3 @@ caller's provider.
 This deferral ends when `build_tls_backend` constructs the fallback platform verifier with the
 selected `CryptoProvider` and tests verify the verifier's provider matches the caller's selection.
 
-## Connection orchestration and DNS/transport layering
-
-Before `fetch` 1.0 stabilization, decide how Domain Name System (DNS) resolution, connection
-racing, and multi-protocol transport orchestration fit into the client and transport boundaries.
-The current bundled Hyper/Arty path resolves names and races TCP addresses below TLS and HTTP.
-
-Happy Eyeballs is one motivating scenario among broader unknown unknowns. Full Happy Eyeballs
-v2 (RFC 8305) recommends asynchronous, independent record-level DNS queries. Later designs must
-also account for QUIC/HTTP/3 versus TCP+TLS racing, HTTPS/SVCB service binding records, and Encrypted Client Hello
-(ECH) retries. See [the stabilization question](docs/stabilization.md#9-connection-orchestration-and-transport-layer-boundaries)
-and the [`fetch` design](docs/design.md).
-
-This deferral ends when the `fetch` 1.0 stabilization design decides how DNS resolution,
-connection racing, and multi-protocol transport orchestration fit into the client and transport
-boundaries—or explicitly scopes the redesign out of 1.0 while preserving an evolvable
-boundary—and the design and stabilization documents record that decision.
-
