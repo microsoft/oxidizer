@@ -10,7 +10,7 @@
 #![cfg_attr(coverage_nightly, coverage(off))]
 
 use std::io::{self, Read as _};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use seismograph::monitor::Monitor;
 use seismograph_protocol::discovery::{self, Directory};
@@ -18,6 +18,15 @@ use seismograph_protocol::io::{IoOperation, MonitorIo};
 use seismograph_protocol::message::{Request, Response, SnapshotOptions};
 use seismograph_protocol::transport::Connection;
 use seismograph_protocol::{read_response, write_request};
+
+fn find_io_source<'a>(mut error: &'a (dyn std::error::Error + 'static)) -> &'a io::Error {
+    loop {
+        if let Some(source) = error.downcast_ref::<io::Error>() {
+            return source;
+        }
+        error = std::error::Error::source(error).expect("error chain must retain the I/O cause");
+    }
+}
 
 #[test]
 fn startup_propagates_mock_directory_failure_before_spawning() {
@@ -28,10 +37,8 @@ fn startup_propagates_mock_directory_failure_before_spawning() {
     );
     let error = Monitor::builder().io(io).start().unwrap_err();
     assert!(error.to_string().contains("gamma directory denied"));
-    let source = std::error::Error::source(&error).unwrap();
-    let source = source.downcast_ref::<seismograph_protocol::Error>().unwrap();
-    let io_error = std::error::Error::source(source).unwrap().downcast_ref::<io::Error>().unwrap();
-    assert_eq!(io_error.kind(), io::ErrorKind::PermissionDenied);
+    // Intentional implementation-detail check: verify protocol wrapping retains the directory failure.
+    assert_eq!(find_io_source(&error).kind(), io::ErrorKind::PermissionDenied);
     assert!(!control.operations().contains(&IoOperation::Bind));
 }
 
@@ -41,8 +48,8 @@ fn a_mocked_monitor_never_retries_in_the_host_temporary_directory() {
     let (io, control) = MonitorIo::new_mocked();
     control.fail_next(IoOperation::Bind, io::Error::from_raw_os_error(libc::EROFS));
     let error = Monitor::builder().io(io).start().unwrap_err();
-    let cause = std::error::Error::source(&error).unwrap().downcast_ref::<io::Error>().unwrap();
-    assert_eq!(cause.raw_os_error(), Some(libc::EROFS));
+    // Intentional implementation-detail check: verify the fallback did not hide the bind cause.
+    assert_eq!(find_io_source(&error).raw_os_error(), Some(libc::EROFS));
     assert_eq!(control.operations().iter().filter(|op| **op == IoOperation::Bind).count(), 1);
 }
 
@@ -66,14 +73,8 @@ fn startup_failures_are_injectable_without_host_registry_setup() {
         );
         let error = Monitor::builder().io(io.clone()).start().unwrap_err();
         assert!(error.to_string().contains("injected startup failure"), "{operation:?}: {error}");
-        let source = std::error::Error::source(&error).unwrap();
-        let source = if matches!(operation, IoOperation::Bind | IoOperation::ConfigureListener) {
-            source.downcast_ref::<io::Error>().unwrap()
-        } else {
-            let protocol = source.downcast_ref::<seismograph_protocol::Error>().unwrap();
-            std::error::Error::source(protocol).unwrap().downcast_ref::<io::Error>().unwrap()
-        };
-        assert_eq!(source.kind(), io::ErrorKind::PermissionDenied);
+        // Intentional implementation-detail check: both direct and protocol-wrapped paths retain the I/O cause.
+        assert_eq!(find_io_source(&error).kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(Directory::current(&io).unwrap().descriptors().unwrap().count(), 0);
     }
 }
@@ -110,15 +111,15 @@ fn injected_monitor_publishes_captures_and_removes_its_own_descriptor() {
 #[test]
 fn dropping_an_injected_monitor_cancels_a_partial_frame_without_advancing_time() {
     use std::io::Write as _;
-    use std::time::Instant;
-
     let (io, control) = MonitorIo::new_mocked();
     let initial = io.instant();
     let monitor = Monitor::builder().io(io.clone()).name("worker").start().unwrap();
     assert!(monitor.client_connections().unwrap().is_empty());
     let mut connection = Connection::connect(&io, monitor.descriptor(), Duration::from_secs(1)).unwrap();
     connection.write_all(b"SGMP").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = (!testing::watchdogs_disabled()).then(|| Instant::now() + testing::TEST_TIMEOUT);
+    // The client writes only the 4-byte `SGMP` prefix. The first read consumes
+    // it, and the second read shows that `read_exact` requested the rest.
     while control
         .operations()
         .iter()
@@ -126,7 +127,9 @@ fn dropping_an_injected_monitor_cancels_a_partial_frame_without_advancing_time()
         .count()
         < 2
     {
-        assert!(Instant::now() < deadline, "server did not start the second partial-header read");
+        if let Some(deadline) = deadline {
+            assert!(Instant::now() < deadline, "timed out waiting for the second IoOperation::Read");
+        }
         std::thread::yield_now();
     }
     let server = monitor.client_connections().unwrap().pop().unwrap();

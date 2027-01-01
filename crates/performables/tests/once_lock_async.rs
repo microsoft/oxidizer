@@ -19,9 +19,10 @@ use std::time::Instant;
 
 use performables::sync::Async;
 use performables::sync::once::OnceLock;
+use performables_testing::edge_cases::{DEADLINE, Task, join};
+use performables_testing::waker::clone_hook_waker;
 use static_assertions::{assert_impl_all, assert_not_impl_any};
-use support::{DEADLINE, Task, join};
-use testing_aids::is_mutation_testing;
+use testing::is_mutation_testing;
 
 assert_impl_all!(OnceLock<u32, Async>: Send, Sync, UnwindSafe, RefUnwindSafe);
 assert_impl_all!(OnceLock<Cell<u32>, Async>: Send);
@@ -36,7 +37,6 @@ struct Gated<T> {
     gate: Rc<Cell<bool>>,
     output: Option<T>,
 }
-
 impl<T> Gated<T> {
     fn new(gate: &Rc<Cell<bool>>, output: T) -> Self {
         Self {
@@ -358,7 +358,7 @@ unsafe fn ignore_wake(_data: *const ()) {}
 fn a_call_clones_its_waker_only_to_queue() {
     let cell = OnceLock::<_, Async>::new();
     let gate = Rc::new(Cell::new(false));
-    let refusing = waker_support::clone_hook_waker(|| panic!("only a call that queues clones its waker"));
+    let refusing = clone_hook_waker(|| panic!("only a call that queues clones its waker"));
     let mut unqueued = Context::from_waker(&refusing);
     let clones = Arc::new(Clones::default());
     let counted = Clones::waker(&clones);
@@ -411,7 +411,7 @@ fn a_waker_clone_that_stores_a_value_completes_the_waiting_call() {
     let mut first = pin!(cell.get_or_init_async(|| Gated::new(&gate, 1)));
     assert!(initializer.poll(first.as_mut()).is_pending());
     let storing = Arc::clone(&cell);
-    let waker = waker_support::clone_hook_waker(move || storing.set(2).unwrap());
+    let waker = clone_hook_waker(move || storing.set(2).unwrap());
     let mut second = pin!(cell.get_or_init_async(|| ready(3)));
     assert_eq!(second.as_mut().poll(&mut Context::from_waker(&waker)), Poll::Ready(&2));
     gate.set(true);
@@ -651,8 +651,3 @@ fn owned_access_conversions_and_formatting() {
     assert_eq!(cell.into_inner(), None);
     assert_eq!(OnceLock::<_, Async>::from(11).into_inner(), Some(11));
 }
-
-#[path = "support/edge_cases.rs"]
-mod support;
-#[path = "support/waker.rs"]
-mod waker_support;

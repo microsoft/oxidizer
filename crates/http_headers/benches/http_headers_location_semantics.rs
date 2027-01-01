@@ -22,15 +22,15 @@ const GENERAL: &str = "https://user:secret@[2001:db8::1]:8443/a%2Fb?tab=%31#top"
 const RELAXED: &str = r"https:\\example.com:8443\docs\next?tab=1#top";
 
 fn simple() -> FieldValue {
-    FieldValue::from_static(SIMPLE)
+    FieldValue::from_bytes(SIMPLE.as_bytes()).expect("valid fixture")
 }
 
 fn general() -> FieldValue {
-    FieldValue::from_static(GENERAL)
+    FieldValue::from_bytes(GENERAL.as_bytes()).expect("valid fixture")
 }
 
 fn relaxed() -> FieldValue {
-    FieldValue::from_static(RELAXED)
+    FieldValue::from_bytes(RELAXED.as_bytes()).expect("valid fixture")
 }
 
 fn retained() -> &'static LocationView<'static> {
@@ -51,10 +51,10 @@ fn owned() -> LocationOwned {
     LocationOwned::try_from(SIMPLE).expect("valid fixture")
 }
 
-fn redirect_headers() -> HeaderMap {
-    let mut headers = HeaderMap::new();
-    headers.insert("location", HeaderValue::from_static(SIMPLE));
-    headers
+fn redirect_headers_with_sink() -> (HeaderMap, HeaderMap) {
+    let mut headers = HeaderMap::with_capacity(1);
+    headers.insert("location", HeaderValue::from_bytes(SIMPLE.as_bytes()).expect("valid fixture"));
+    (headers, HeaderMap::with_capacity(1))
 }
 
 fn old_decode(value: &FieldValue) -> Result<&str, DecodeError> {
@@ -202,14 +202,14 @@ fn retained_owned_8(value: LocationOwned) -> (usize, LocationOwned) {
     (sum, value)
 }
 
-#[metabench::benchmark(INSPECT_FORWARD, GROUP, "inspect_forward", gungraun_setup = redirect_headers)]
-fn inspect_forward(headers: HeaderMap) -> (usize, HeaderMap, HeaderMap) {
+#[metabench::benchmark(INSPECT_FORWARD, GROUP, "inspect_forward", gungraun_setup = redirect_headers_with_sink)]
+fn inspect_forward(state: (HeaderMap, HeaderMap)) -> (usize, HeaderMap, HeaderMap) {
+    let (headers, mut forwarded) = state;
     let view = Location::view(black_box(&headers))
         .expect("valid fixture")
         .expect("present fixture");
     let uri = view.uri_reference();
     let observed = observe(black_box(uri));
-    let mut forwarded = HeaderMap::new();
     if black_box(uri.path().starts_with("/docs") && uri.query().is_some()) {
         view.insert_into(&mut forwarded).expect("valid forwarding");
     }
@@ -250,7 +250,7 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
     case!(RETAINED_8, retained, retained_8);
     case!(RETAINED_RELAXED_8, retained_relaxed, retained_relaxed_8);
     case!(RETAINED_OWNED_8, owned, retained_owned_8);
-    case!(INSPECT_FORWARD, redirect_headers, inspect_forward);
+    case!(INSPECT_FORWARD, redirect_headers_with_sink, inspect_forward);
     group.finish();
 }
 

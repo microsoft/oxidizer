@@ -4,7 +4,7 @@
 [package]
 name = "thread_aware_core"
 description = "Stable core traits and types for thread-aware state."
-version = "0.1.5"
+version = "0.1.6"
 readme = "README.md"
 keywords = ["oxidizer", "thread", "aware"]
 categories = ["data-structures", "no-std"]
@@ -37,6 +37,10 @@ required-features = ["std"]
 
 [[test]]
 name = "no_std_surface"
+
+[[test]]
+name = "std_surface"
+required-features = ["std"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

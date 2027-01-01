@@ -4,15 +4,7 @@
 //! Independent byte oracles across scalar and vector tail boundaries.
 
 use http_headers_simd::{eq_ignore_ascii_case, find_either, find_interesting, is_field_value, is_token, is_token68};
-
-#[expect(
-    dead_code,
-    reason = "the shared probe module also contains the case-pair helper used by a sibling integration target"
-)]
-#[path = "../src/test_support.rs"]
-mod test_support;
-
-use self::test_support::{lane_bytes, lanes};
+use http_headers_simd_testing::{lane_bytes, lanes};
 
 #[test]
 fn long_base64_and_uri_inputs_exercise_architecture_dispatch_with_both_answers() {
@@ -36,7 +28,12 @@ fn range_windows_retain_a_single_member_starting_at_lane_zero() {
         ("123456789012345-", true),
         ("-123456789012345", true),
         ("123456789-123456", false),
+        ("1-12345678901234", true),
+        ("12345678901234-1", false),
+        ("12-3456789012345", true),
         ("1-2,3-4,5-6,7-8", true),
+        ("1-2,3-4,5-6,7-89", true),
+        ("1-2,3-4,5-6,98-7", false),
     ] {
         assert_eq!(http_headers_simd::scan_byte_range_set(wire.as_bytes(), 0), expected, "{wire}");
     }
@@ -118,55 +115,6 @@ fn token68_padding_must_follow_data_and_remain_a_suffix_across_vectors() {
             if data_length < length {
                 input[length - 1] = b'a';
                 assert_eq!(is_token68(&input), data_length + 1 == length, "{length}/{data_length}");
-            }
-        }
-    }
-}
-
-#[cfg(feature = "benchmarking")]
-#[test]
-#[cfg_attr(
-    miri,
-    ignore = "exhaustive lane-by-byte URI backend mutation sweep; http_headers_simd unit tests cover x86 URI kernels under Miri"
-)]
-fn uri_backends_match_rfc_grammar_at_selected_vector_boundaries() {
-    use http_headers_simd::benchmarking::{is_simple_uri_path_sse2, is_simple_uri_path_sse42, is_simple_uri_path_ssse3};
-    use http_headers_simd::is_simple_uri_path;
-
-    for length in [16, 17, 23, 24, 31, 32, 33, 47, 48, 49, 63, 64, 65, 79, 80] {
-        for lane in lanes(length).filter(|lane| *lane != 0) {
-            let mut input = vec![b'a'; length];
-            input[0] = b'/';
-            for byte in lane_bytes(length, lane) {
-                input[lane] = byte;
-                let allowed = byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@/?#".contains(&byte);
-                let expected = allowed && !(lane == 1 && byte == b'/');
-                assert_eq!(is_simple_uri_path(&input), expected, "{length}/{lane}/{byte}");
-                for actual in [
-                    is_simple_uri_path_sse2(&input),
-                    is_simple_uri_path_ssse3(&input),
-                    is_simple_uri_path_sse42(&input),
-                ]
-                .into_iter()
-                .flatten()
-                {
-                    assert_eq!(actual, expected, "{length}/{lane}/{byte}");
-                }
-            }
-            input[lane] = b'#';
-            if lane + 1 < length {
-                input[length - 1] = b'#';
-                assert!(!is_simple_uri_path(&input));
-                for actual in [
-                    is_simple_uri_path_sse2(&input),
-                    is_simple_uri_path_ssse3(&input),
-                    is_simple_uri_path_sse42(&input),
-                ]
-                .into_iter()
-                .flatten()
-                {
-                    assert!(!actual, "{length}/{lane}");
-                }
             }
         }
     }

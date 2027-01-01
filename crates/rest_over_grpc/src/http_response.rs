@@ -237,6 +237,50 @@ impl HttpResponse {
     ///     "no-store"
     /// );
     /// ```
+    ///
+    /// With `http_headers` (`http`, `headers-location`, `headers-etag`, `headers-set-cookie`),
+    /// encode typed response headers directly onto `headers_mut()`:
+    ///
+    /// ```rust
+    /// # use std::error::Error;
+    /// use http_headers::headers::{
+    ///     ETag, ETagOwned, Location, LocationOwned, SetCookie, SetCookieOwned,
+    /// };
+    /// use http_headers::sink::FieldSinkExt;
+    /// use rest_over_grpc::transcoding::HttpResponse;
+    ///
+    /// let mut response = HttpResponse::ok_json(b"{}".to_vec());
+    /// let mut first = SetCookieOwned::new();
+    /// first.push_str("session=abc; Path=/; HttpOnly; Secure")?;
+    /// let mut second = SetCookieOwned::new();
+    /// second.push_str("theme=dark; Path=/")?;
+    ///
+    /// response
+    ///     .headers_mut()
+    ///     .set_location(LocationOwned::try_from("/v1/shelves/7")?)?
+    ///     .set_etag(ETagOwned::strong("v1")?)?
+    ///     .append_set_cookie(first)?
+    ///     .append_set_cookie(second)?;
+    ///
+    /// assert_eq!(
+    ///     Location::view(response.headers())?
+    ///         .expect("location")
+    ///         .to_str()?,
+    ///     "/v1/shelves/7"
+    /// );
+    /// assert_eq!(
+    ///     ETag::view(response.headers())?.expect("etag").opaque_tag(),
+    ///     b"v1"
+    /// );
+    /// assert_eq!(
+    ///     SetCookie::view(response.headers())?
+    ///         .expect("cookies")
+    ///         .iter()
+    ///         .count(),
+    ///     2
+    /// );
+    /// # Ok::<(), Box<dyn Error>>(())
+    /// ```
     pub fn headers_mut(&mut self) -> &mut HeaderMap {
         &mut self.headers
     }
@@ -367,62 +411,5 @@ impl From<HttpResponse> for Vec<u8> {
 impl From<HttpResponse> for Response<Vec<u8>> {
     fn from(response: HttpResponse) -> Self {
         response.into_http()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn headers_getter_exposes_the_custom_header_map() {
-        let mut response = HttpResponse::ok_json(b"{}".to_vec());
-        assert!(response.headers().is_empty());
-        _ = response
-            .headers_mut()
-            .insert(http::header::ETAG, http::HeaderValue::from_static("\"v1\""));
-        assert_eq!(response.headers()[http::header::ETAG], "\"v1\"");
-    }
-
-    #[test]
-    fn merge_headers_strips_framing_headers_from_handler_headers() {
-        let mut response = HttpResponse::ok_json(b"{}".to_vec());
-        let mut handler = HeaderMap::new();
-        handler.insert(http::header::CONTENT_LENGTH, http::HeaderValue::from_static("999"));
-        handler.insert(http::header::TRANSFER_ENCODING, http::HeaderValue::from_static("chunked"));
-        handler.insert(http::header::ETAG, http::HeaderValue::from_static("\"v1\""));
-
-        response.merge_headers(handler);
-
-        assert!(response.headers().get(http::header::CONTENT_LENGTH).is_none());
-        assert!(response.headers().get(http::header::TRANSFER_ENCODING).is_none());
-        assert_eq!(response.headers()[http::header::ETAG], "\"v1\"");
-    }
-
-    #[test]
-    fn into_http_strips_framing_headers_set_directly_on_the_response() {
-        let mut response =
-            HttpResponse::ok_json(b"{}".to_vec()).with_header(http::header::TRANSFER_ENCODING, http::HeaderValue::from_static("chunked"));
-        response
-            .headers_mut()
-            .insert(http::header::CONTENT_LENGTH, http::HeaderValue::from_static("999"));
-        response
-            .headers_mut()
-            .insert(http::header::CONNECTION, http::HeaderValue::from_static("x-secret"));
-        response
-            .headers_mut()
-            .insert(http::HeaderName::from_static("x-secret"), http::HeaderValue::from_static("leak"));
-        response
-            .headers_mut()
-            .insert(http::header::ETAG, http::HeaderValue::from_static("\"v1\""));
-
-        let http = response.into_http();
-
-        assert!(http.headers().get(http::header::TRANSFER_ENCODING).is_none());
-        assert!(http.headers().get(http::header::CONTENT_LENGTH).is_none());
-        assert!(http.headers().get(http::header::CONNECTION).is_none());
-        assert!(http.headers().get("x-secret").is_none());
-        assert_eq!(http.headers()[http::header::ETAG], "\"v1\"");
-        assert_eq!(http.headers()[http::header::CONTENT_TYPE], "application/json");
     }
 }

@@ -148,7 +148,8 @@ impl SecWebSocketProtocolOwned {
     /// );
     /// # Ok::<(), http_headers::DecodeError>(())
     /// ```
-    pub fn with_protocol(mut self, protocol: &str) -> Result<Self, DecodeError> {
+    pub fn with_protocol(mut self, protocol: impl AsRef<str>) -> Result<Self, DecodeError> {
+        let protocol = protocol.as_ref();
         validate_protocol(protocol.as_bytes())?;
         self.values.push(token_field_value(protocol));
         Ok(self)
@@ -305,22 +306,13 @@ impl Field for SecWebSocketProtocol {
         let Some(lines) = source.lines(Self::name()) else {
             return Ok(None);
         };
-        lines.validate_list_item_limit(b',', true)?;
+        validate_bare_list(&lines, is_bare_protocol_list, validate_protocol)?;
         let mut copied = FieldLinesIter::empty();
-        let mut present = false;
-        for (value, owned) in
-            // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "The preceding list-budget check already validated these immutable field lines; repeated_owned repeats that same admission check")]
+        for (_value, owned) in
+            // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "validate_bare_list above already validated these immutable field lines; repeated_owned repeats that same admission check")]
             lines.repeated_owned()?
         {
-            let bytes = value.as_bytes();
-            // #[gamma::skip(call.replace_with_default, call_result.default, tag = "equivalent", reason = "Declining the bare-protocol shortcut leaves the complete delimiter-aware token validator over the same immutable field value")]
-            let bare = is_bare_protocol_list(bytes);
-            // #[gamma::skip(logical.or_remove_left, tag = "equivalent", reason = "Every bare recognized protocol list is also accepted as present by the complete delimiter-aware token validator")]
-            present |= bare || validate_header_value_list(value, &FieldName::SecWebSocketProtocol, validate_protocol)?;
             copied.push(owned);
-        }
-        if !present {
-            return Err(invalid_syntax(&FieldName::SecWebSocketProtocol));
         }
         Ok(Some(SecWebSocketProtocolOwned { values: copied }))
     }
@@ -344,7 +336,7 @@ impl TryFrom<FieldValue> for SecWebSocketProtocolOwned {
         let bare = is_bare_protocol_list(bytes);
         // #[gamma::skip(logical.and_remove_left, tag = "equivalent", reason = "The complete delimiter-aware token validator returns true for every list accepted by the bare-protocol shortcut")]
         if !bare && !validate_header_value_list(value.as_field_value_ref(), &FieldName::SecWebSocketProtocol, validate_protocol)? {
-            return Err(invalid_syntax(&FieldName::SecWebSocketProtocol));
+            return Err(DecodeError::new(&FieldName::SecWebSocketProtocol, DecodeErrorKind::MissingValue));
         }
         Ok(Self {
             values: FieldLinesIter::one(value),
@@ -421,7 +413,7 @@ mod tests {
     };
     use crate::sink::{EncodedValues, FieldSink};
     use crate::source::FieldSource;
-    use crate::{DecodeError, DecodeErrorKind, Field, FieldName, FieldValue, TestSink};
+    use crate::{DecodeError, DecodeErrorKind, FieldName, FieldValue, TestSink};
 
     #[test]
     #[cfg_attr(
@@ -576,12 +568,12 @@ mod tests {
 
         let mut table = TestSink::new();
         for (raw, view_kind, owned_kind) in [
-            (", ,", DecodeErrorKind::MissingValue, DecodeErrorKind::InvalidSyntax),
+            (", ,", DecodeErrorKind::MissingValue, DecodeErrorKind::MissingValue),
             ("chat, not valid", DecodeErrorKind::InvalidToken, DecodeErrorKind::InvalidToken),
             (
                 "chat, \"unterminated",
                 DecodeErrorKind::UnterminatedQuote,
-                DecodeErrorKind::InvalidToken,
+                DecodeErrorKind::UnterminatedQuote,
             ),
         ] {
             table
@@ -613,7 +605,7 @@ mod tests {
                 SecWebSocketProtocolOwned::try_from(FieldValue::from_static(raw))
                     .unwrap_err()
                     .kind(),
-                DecodeErrorKind::InvalidSyntax
+                DecodeErrorKind::MissingValue
             );
         }
         let protocol = SecWebSocketProtocolOwned::try_from(FieldValue::from_static("chat")).unwrap();

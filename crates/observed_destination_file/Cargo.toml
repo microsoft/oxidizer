@@ -4,7 +4,7 @@
 [package]
 name = "observed_destination_file"
 description = "File destination for Observed pipeline."
-version = "0.2.0"
+version = "0.2.2"
 readme = "README.md"
 keywords = ["observed", "telemetry", "tracing", "logging", "metrics"]
 categories = ["development-tools::debugging"]
@@ -53,6 +53,7 @@ tick = { workspace = true }
 fakeable = { path = "../fakeable" }
 flate2 = { workspace = true, features = ["rust_backend"] }
 tempfile = { workspace = true }
+testing = { path = "../testing" }
 tick = { path = "../tick", features = ["test-util"] }
 
 [[test]]

@@ -2,11 +2,9 @@
 // Licensed under the MIT License.
 
 //! Public async and blocking task monitoring contracts.
-
-#![cfg(feature = "rt")]
 #![expect(clippy::unwrap_used, reason = "test failures use unwrap for concise backtraces")]
 
-mod support;
+arty_testing::define_support!();
 
 use std::collections::{BTreeMap, HashSet};
 use std::pin::Pin;
@@ -20,7 +18,7 @@ use arty::runtime::{Runtime, ThreadPool};
 use arty::task::{JoinError, JoinHandle};
 use seismograph::recorder::event::{Event, EventKind};
 use seismograph::recorder::runtime::{RuntimeId, TaskId};
-use testing_aids::TEST_TIMEOUT;
+use testing::TEST_TIMEOUT;
 
 use crate::support::WithBlocking;
 
@@ -206,7 +204,10 @@ impl Future for SizedReady {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "native snapshot symbolization covers this safe integration scenario")]
+#[cfg_attr(
+    miri,
+    ignore = "Miri cannot access native snapshot symbols; native and cargo careful cover task symbolization"
+)]
 fn nested_relocating_tasks_record_body_size_origin_and_parent() {
     let _recording = RECORDING.lock().unwrap();
     let _guard = RecordingGuard::start();
@@ -250,7 +251,39 @@ fn nested_relocating_tasks_record_body_size_origin_and_parent() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "native snapshot symbolization covers this safe integration scenario")]
+#[cfg_attr(
+    miri,
+    ignore = "MonitorPolicy::enabled() starts the seismograph monitor, which calls std::fs::canonicalize/realpath on the host filesystem under Miri isolation; native and cargo careful retain task monitoring coverage"
+)]
+fn factory_panic_records_task_panicked_outcome() {
+    let _recording = RECORDING.lock().unwrap();
+    let _guard = RecordingGuard::start();
+    let name = "arty-factory-panic-monitoring";
+    let runtime = Runtime::builder()
+        .name(name)
+        .thread_pool(ThreadPool::new().async_workers(1))
+        .on(arty::runtime::hook::TaskPanic::ignore())
+        .monitor(MonitorPolicy::enabled())
+        .build()
+        .unwrap();
+    seismograph::recorder::clear_buffers().unwrap();
+
+    let panicked = runtime
+        .scheduler()
+        .spawn_anywhere((), |_, ()| -> std::future::Ready<()> { panic!("recorded factory panic") });
+    assert!(panicked.join().unwrap_err().is_panic());
+
+    let events = capture_runtime(name).events;
+    assert_eq!(events.iter().filter(|event| event.kind == EventKind::TaskPanicked).count(), 1);
+    assert_eq!(events.iter().filter(|event| event.kind == EventKind::TaskCanceled).count(), 0);
+    runtime.stop().unwrap();
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "MonitorPolicy::enabled() starts the seismograph monitor, which calls std::fs::canonicalize/realpath on the host filesystem under Miri isolation; native and cargo careful retain task monitoring coverage"
+)]
 fn remote_task_records_spawn_before_the_destination_consumes_its_submission() {
     let _recording = RECORDING.lock().unwrap();
     let _guard = RecordingGuard::start();
@@ -309,7 +342,7 @@ fn wait_until_async_worker_parks(runtime_id: RuntimeId) {
             return;
         }
         assert!(
-            testing_aids::is_mutation_testing() || std::time::Instant::now() < deadline,
+            testing::is_mutation_testing() || std::time::Instant::now() < deadline,
             "async worker did not park before shutdown"
         );
         std::thread::yield_now();
@@ -317,7 +350,10 @@ fn wait_until_async_worker_parks(runtime_id: RuntimeId) {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "native snapshot symbolization covers this safe integration scenario")]
+#[cfg_attr(
+    miri,
+    ignore = "multi-task snapshot polling and encoding are costly under Miri and covered at the lifecycle level by monitoring::tests; native and cargo careful retain async queue/poll timing and panic terminal-event coverage"
+)]
 fn async_tasks_record_queue_poll_timing_and_terminal_outcomes() {
     let _recording = RECORDING.lock().unwrap();
     let _guard = RecordingGuard::start();
@@ -411,7 +447,10 @@ fn async_tasks_record_queue_poll_timing_and_terminal_outcomes() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "native snapshot symbolization covers this safe integration scenario")]
+#[cfg_attr(
+    miri,
+    ignore = "multi-task snapshot polling and encoding are costly under Miri and covered at the lifecycle level by monitoring::tests; native and cargo careful retain blocking queue/poll timing and panic terminal-event coverage"
+)]
 fn blocking_tasks_record_queue_execution_timing_and_terminal_outcomes() {
     let _recording = RECORDING.lock().unwrap();
     let _guard = RecordingGuard::start();
@@ -524,7 +563,10 @@ fn blocking_runs(capture: &RuntimeCapture) -> (HashSet<seismograph::recorder::th
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "native snapshot symbolization covers this safe integration scenario")]
+#[cfg_attr(
+    miri,
+    ignore = "Miri cannot access native snapshot symbols; native and cargo careful cover task symbolization"
+)]
 fn a_thread_of_an_application_pool_registers_once_and_records_each_function() {
     let _recording = RECORDING.lock().unwrap();
     let _guard = RecordingGuard::start();
@@ -575,7 +617,10 @@ fn a_thread_of_an_application_pool_registers_once_and_records_each_function() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "native snapshot symbolization covers this safe integration scenario")]
+#[cfg_attr(
+    miri,
+    ignore = "Miri cannot access native snapshot symbols; native and cargo careful cover task symbolization"
+)]
 fn a_function_that_an_application_pool_forwards_records_the_thread_pool_thread_that_runs_it() {
     let _recording = RECORDING.lock().unwrap();
     let _guard = RecordingGuard::start();
@@ -609,7 +654,10 @@ fn a_function_that_an_application_pool_forwards_records_the_thread_pool_thread_t
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "native snapshot symbolization covers this safe integration scenario")]
+#[cfg_attr(
+    miri,
+    ignore = "MonitorPolicy::enabled() starts the seismograph monitor, which calls std::fs::canonicalize/realpath on the host filesystem under Miri isolation; native and cargo careful retain task monitoring coverage"
+)]
 fn async_worker_drive_reports_executor_cycles_with_task_counts() {
     let _recording = RECORDING.lock().unwrap();
     let _guard = RecordingGuard::start();
@@ -685,7 +733,10 @@ impl Future for SizedYield {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "native snapshot symbolization covers this safe integration scenario")]
+#[cfg_attr(
+    miri,
+    ignore = "MonitorPolicy::enabled() starts the seismograph monitor, which calls std::fs::canonicalize/realpath on the host filesystem under Miri isolation; native and cargo careful retain task-body size reporting across recording start times"
+)]
 fn normal_and_late_recordings_report_the_same_body_size() {
     fn future(_: arty::task::Context, (): ()) -> SizedYield {
         SizedYield {

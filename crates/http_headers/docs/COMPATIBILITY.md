@@ -43,7 +43,6 @@ Declared in `crates/http_headers/Cargo.toml`:
 | `headers-all` | on | Enables all built-in header families listed below, including their optional dependencies. |
 | `http` | off | Adds an optional `http::HeaderMap` adapter and conversions to and from the `http` crate's name, value, and method types. The adapter may retain `HeaderValue` storage internally; typed-header semantics do not change. |
 | `serde` | off | Enables serialization and deserialization for `FieldName`, `FieldValue`, `EncodedValues`, and owned headers from enabled families (`dep:serde`). Does not enable header families itself. |
-| `benchmarking` | off | Exposes private-backend instrumentation (`http_headers_simd/benchmarking`) needed by the workspace benchmarks. Not for downstream use; the surface it exposes is not covered by the semver policy above. |
 
 To select individual families, disable default features and enable the required
 `headers-*` features. Each family below is enabled by `headers-all`.
@@ -51,7 +50,7 @@ To select individual families, disable default features and enable the required
 
 | Family feature | Additional optional dependencies or family features |
 |---|---|
-| `headers-authorization` | `base64`, `zeroize` |
+| `headers-authorization` | `base64` |
 | `headers-cache-control` | `compact_str` |
 | `headers-conditional` | `httpdate`, `headers-etag` |
 | `headers-content-length` | None |
@@ -74,10 +73,6 @@ http_headers = { version = "0.1", default-features = false, features = ["headers
 
 Cargo features are additive: another dependency enabling a family or
 `headers-all` can enable it for the same package in the resolved build.
-
-Enabling `benchmarking` is not a supported way to depend on this crate; the
-items it exposes can change or disappear in a patch release. Ordinary header
-decoding, encoding, and map operations never require it.
 
 `http_headers_simd`, the sibling crate holding the SIMD scanning kernels, is
 published only so Cargo can resolve `http_headers`. Its rustdoc API is hidden,
@@ -126,8 +121,13 @@ commitment that will carry into `1.0.0`.
 
 Note that the reverse direction is not symmetric: because these traits are
 unsealed, adding a *blanket* implementation of any of them in a later release
-could conflict with a downstream implementation. No such blanket
-implementation will be added except where one already exists.
+could conflict with a downstream implementation. In the pre-1.0 `0.(y+1).0`
+release that introduces mutable-reference forwarding, the crate provides
+blanket forwarding implementations for `FieldSource` on `&S` and `&mut S`, and
+for `FieldSink` on `&mut S`; downstream crates that implemented `FieldSource`
+or `FieldSink` directly for `&mut LocalContainer` should implement the trait on
+`LocalContainer` itself instead. No additional blanket implementation will be
+added except where one already exists.
 
 ## Decode modes
 
@@ -171,13 +171,9 @@ not silently canonicalize a relaxed value, and callers inspecting `items()` or
 Sensitivity-setting APIs use `FieldSensitivity::{Sensitive, NonSensitive}`
 rather than Boolean arguments. This applies to `FieldValue`,
 `FieldValueRef`, `ValueRefsEncoder`, and `FieldEncodeOutput::begin_value`.
-The enum's supported path is `http_headers::FieldSensitivity`, alongside the
-crate-root field value types that consume it. Code written against the earlier
-pre-1.0 draft should replace `set_sensitive(bool)` and `with_sensitive(bool)`
-with `set_sensitivity(FieldSensitivity)` and
-`with_sensitivity(FieldSensitivity)`; custom encode outputs receive the same
-enum directly. The duplicate `http_headers::sink::FieldSensitivity` alias was
-removed before 1.0 so the type has one documented public path.
+`FieldSensitivity` is exported at the crate root (`http_headers::FieldSensitivity`)
+alongside the field value types that consume it, and custom encode outputs
+receive the enum directly.
 
 ## Wire guarantees
 

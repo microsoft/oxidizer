@@ -1,0 +1,9 @@
+---
+source: crates/coseva_macros_impl/tests/coseva_macros_impl_entry_points.rs
+description: "// Copyright (c) Microsoft Corporation.\n// Licensed under the MIT License.\n\n//! A unit struct has no fields to map to columns.\n\nuse coseva::encoding::CsvDecode;\n\n#[derive(CsvDecode)]\nstruct Unit;\n"
+---
+::core::compile_error! {
+    "CsvDecode/CsvEncode cannot be derived for unit structs"
+}
+
+span 11..12 in "struct Unit;": ";"

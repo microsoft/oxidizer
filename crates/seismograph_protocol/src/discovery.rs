@@ -47,7 +47,7 @@ impl Directory {
             owner,
             io: io.clone(),
             #[cfg(unix)]
-            from_xdg: guard.is_native_persistent(),
+            from_xdg: guard.is_native_persistent() && !io.is_scoped_native(),
             _guard: guard,
         })
     }
@@ -55,8 +55,9 @@ impl Directory {
     /// Creates a private temporary registry if this handle came from the Unix runtime directory.
     ///
     /// Use this after a socket or descriptor write fails in the directory from
-    /// [`Self::current`]. Explicitly opened, temporary and mocked directories
-    /// have no fallback. Keep the new handle until the monitor stops.
+    /// [`Self::current`]. Scoped native roots, explicitly opened directories,
+    /// temporary directories, and mocked directories have no fallback. Keep
+    /// the new handle until the monitor stops.
     ///
     /// # Errors
     ///
@@ -216,6 +217,24 @@ mod tests {
 
         control.set_owner(other_owner(&owner));
         assert_eq!(kind(runtime.temporary_fallback().unwrap_err()), io::ErrorKind::PermissionDenied);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[cfg_attr(miri, ignore = "native filesystem access is unsupported under Miri")]
+    fn scoped_native_registry_has_no_temporary_fallback() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let permissions = std::fs::Permissions::from_mode(0o700);
+        let temporary = tempfile::Builder::new()
+            .permissions(permissions.clone())
+            .tempdir_in("/tmp")
+            .unwrap();
+        std::fs::set_permissions(temporary.path(), permissions).unwrap();
+        let io = MonitorIo::new_native_in(temporary.path().to_owned());
+        let directory = Directory::current(&io).unwrap();
+
+        assert!(directory.temporary_fallback().unwrap().is_none());
     }
 
     #[test]

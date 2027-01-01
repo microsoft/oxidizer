@@ -61,7 +61,7 @@ pub struct Location {
 ///
 /// ```rust
 /// let value = http_headers::headers::LocationOwned::try_from("../people?tab=1#profile")?;
-/// assert_eq!(value.as_str()?, "../people?tab=1#profile");
+/// assert_eq!(value.to_str()?, "../people?tab=1#profile");
 /// # Ok::<(), http_headers::DecodeError>(())
 /// ```
 ///
@@ -81,7 +81,8 @@ pub struct LocationOwned {
 /// Borrowed value for the `Location` header.
 ///
 /// Ordinary views borrow without allocation. A relaxed value containing
-/// backslashes also retains an owned, slash-normalized semantic spelling.
+/// backslashes also retains an owned, slash-normalized semantic spelling when
+/// slash normalization does not make an authority boundary ambiguous.
 /// Cloning such a view clones that buffer; raw access always borrows the
 /// original source and structured access borrows this view.
 #[derive(Clone)]
@@ -94,7 +95,7 @@ pub struct LocationOwned {
 /// let field = FieldValue::from_static("/next");
 /// let view: LocationView<'_> =
 ///     <Location as SingleValueField>::decode_view(field.as_field_value_ref())?;
-/// assert_eq!(view.as_str()?, "/next");
+/// assert_eq!(view.to_str()?, "/next");
 /// # Ok::<(), http_headers::DecodeError>(())
 /// ```
 pub struct LocationView<'a> {
@@ -138,7 +139,7 @@ impl LocationOwned {
     /// let authority = UriAuthority::new(None, "example.com", Some("443"))?;
     /// let location =
     ///     LocationOwned::from_components(Some("https"), Some(authority), "/a%2Fb", Some(""), None)?;
-    /// assert_eq!(location.as_str()?, "https://example.com:443/a%2Fb?");
+    /// assert_eq!(location.to_str()?, "https://example.com:443/a%2Fb?");
     /// # Ok::<(), http_headers::DecodeError>(())
     /// ```
     pub fn from_components(
@@ -153,8 +154,18 @@ impl LocationOwned {
 
     /// Returns retained URI components without repeating URI grammar validation.
     ///
-    /// In relaxed mode these describe the backslash-normalized spelling, while
-    /// [`Self::as_str`] and forwarding retain the original wire spelling.
+    /// # Security boundary in relaxed mode
+    ///
+    /// In [`crate::DecodeMode::Relaxed`], slash normalization applies only when
+    /// it does not make an authority boundary ambiguous (mixed slash/backslash
+    /// authority delimiters and backslashes separating an authority from a
+    /// `@`-bearing path are still rejected). For accepted normalized values,
+    /// these components describe the backslash-normalized spelling, whereas
+    /// [`Self::to_str`] and [`crate::Field::insert`] retain the original
+    /// non-normalized wire bytes. When forwarding a relaxed redirect to a
+    /// downstream client or proxy, reconstruct a normalized header with
+    /// `LocationOwned::try_from(location.uri_reference().as_str())` rather
+    /// than forwarding raw wire bytes if `was_normalized()` is `true`.
     #[inline]
     #[must_use]
     pub fn uri_reference(&self) -> UriReference<'_> {
@@ -163,7 +174,7 @@ impl LocationOwned {
 
     fn semantic_text(&self) -> &str {
         self.normalized.as_deref().unwrap_or_else(|| {
-            self.as_str()
+            self.to_str()
                 .expect("all Location constructors validate UTF-8 and storage is immutable")
         })
     }
@@ -198,10 +209,10 @@ impl LocationOwned {
     ///
     /// ```rust
     /// let value = http_headers::headers::LocationOwned::try_from("/next")?;
-    /// assert_eq!(value.as_str()?, "/next");
+    /// assert_eq!(value.to_str()?, "/next");
     /// # Ok::<(), http_headers::DecodeError>(())
     /// ```
-    pub fn as_str(&self) -> Result<&str, DecodeError> {
+    pub fn to_str(&self) -> Result<&str, DecodeError> {
         str::from_utf8(self.value.as_bytes()).map_err(|_invalid| invalid())
     }
 
@@ -269,15 +280,19 @@ impl<'a> LocationView<'a> {
     /// # Examples
     ///
     /// ```rust
-    /// let value = http_headers::headers::LocationOwned::try_from("/next")?;
-    /// assert_eq!(value.as_str()?, "/next");
+    /// use http_headers::headers::Location;
+    /// use http_headers::{FieldValue, SingleValueField};
+    ///
+    /// let field = FieldValue::from_static("/next");
+    /// let view = <Location as SingleValueField>::decode_view(field.as_field_value_ref())?;
+    /// assert_eq!(view.to_str()?, "/next");
     /// # Ok::<(), http_headers::DecodeError>(())
     /// ```
     #[expect(
         clippy::unnecessary_wraps,
         reason = "the fallible signature intentionally matches the owned representation"
     )]
-    pub const fn as_str(&self) -> Result<&'a str, DecodeError> {
+    pub const fn to_str(&self) -> Result<&'a str, DecodeError> {
         Ok(self.text)
     }
 }
@@ -404,11 +419,32 @@ fn validate_with(bytes: &[u8], mode: crate::DecodeMode) -> Result<LocationView<'
     }
     let normalized = text.replace('\\', "/");
     let component_ranges = validate_general_reference(&normalized)?;
+    if has_authority_altering_backslash(text, &normalized, &component_ranges) {
+        return Err(invalid());
+    }
     Ok(LocationView {
         text,
         component_ranges,
         normalized: Some(normalized),
     })
+}
+
+/// Rejects relaxed-mode backslashes that create mixed slash/backslash authority
+/// delimiters (`/\evil.com`, `\/evil.com`, `https:/\evil.com`) or split an
+/// authority from a `@`-bearing path (`https://good.com\@evil.com`), where raw
+/// wire bytes and slash-normalized components disagree on authority boundaries.
+fn has_authority_altering_backslash(raw: &str, normalized: &str, ranges: &ComponentRanges) -> bool {
+    if ranges.authority_host.is_none() {
+        return false;
+    }
+    let raw_bytes = raw.as_bytes();
+    let prefix_end = ranges.scheme_end.map_or(0, |end| end.get() + 1);
+    if let Some(delimiter) = raw_bytes.get(prefix_end..prefix_end + 2)
+        && (delimiter == b"/\\" || delimiter == b"\\/")
+    {
+        return true;
+    }
+    raw_bytes.get(ranges.path.start) == Some(&b'\\') && normalized[ranges.path.clone()].contains('@')
 }
 
 /// Validates everything the origin-relative scanner declines to recognize.
@@ -534,7 +570,7 @@ mod tests {
             component_ranges: validate(b"").unwrap().component_ranges,
             normalized: None,
         };
-        assert_eq!(malformed.as_str().unwrap_err().kind(), DecodeErrorKind::InvalidSyntax);
+        assert_eq!(malformed.to_str().unwrap_err().kind(), DecodeErrorKind::InvalidSyntax);
         let _uri = malformed.uri_reference();
     }
 
@@ -543,7 +579,7 @@ mod tests {
         for wire in ["", "/next?tab=1#profile", "../next", "https://example.com/a"] {
             let owned = LocationOwned::try_from(wire).expect("valid URI reference");
             assert_eq!(owned.as_bytes(), wire.as_bytes());
-            assert_eq!(owned.as_str(), Ok(wire));
+            assert_eq!(owned.to_str(), Ok(wire));
             assert!(format!("{owned:?}").contains("redacted"));
             assert!(owned.clone().into_field_value().is_sensitive());
 
@@ -551,7 +587,7 @@ mod tests {
             Location::insert(&mut table, owned).expect("table accepts location");
             let view = Location::view(&table).expect("valid location").expect("present");
             assert_eq!(view.as_bytes(), wire.as_bytes());
-            assert_eq!(view.as_str(), Ok(wire));
+            assert_eq!(view.to_str(), Ok(wire));
             assert!(format!("{view:?}").contains("redacted"));
             assert!(
                 Location::owned(&table)
@@ -565,11 +601,11 @@ mod tests {
         }
 
         assert_eq!(
-            LocationOwned::try_from(String::from("/owned")).expect("valid owned URI").as_str(),
+            LocationOwned::try_from(String::from("/owned")).expect("valid owned URI").to_str(),
             Ok("/owned")
         );
         assert_eq!(
-            "/parsed".parse::<LocationOwned>().expect("shared FromStr implementation").as_str(),
+            "/parsed".parse::<LocationOwned>().expect("shared FromStr implementation").to_str(),
             Ok("/parsed")
         );
     }
@@ -627,8 +663,8 @@ mod tests {
         assert!(validate(&[0xff]).is_err());
 
         assert!(validate_with(b"/a\\b", DecodeMode::Strict).is_err());
-        assert_eq!(validate_with(b"/simple", DecodeMode::Relaxed).unwrap().as_str(), Ok("/simple"));
-        assert_eq!(validate_with(b"/a\\b", DecodeMode::Relaxed).unwrap().as_str(), Ok("/a\\b"));
+        assert_eq!(validate_with(b"/simple", DecodeMode::Relaxed).unwrap().to_str(), Ok("/simple"));
+        assert_eq!(validate_with(b"/a\\b", DecodeMode::Relaxed).unwrap().to_str(), Ok("/a\\b"));
         assert!(validate_with(b"bad\\%zz", DecodeMode::Relaxed).is_err());
         assert!(validate_with(b"%zz", DecodeMode::Relaxed).is_err());
         assert!(validate_with(&[0xff], DecodeMode::Relaxed).is_err());
@@ -641,7 +677,7 @@ mod tests {
 
         let strict = FieldValue::from_static("/strict");
         let strict_view = <Location as SingleValueField>::decode_view(strict.as_field_value_ref()).expect("valid strict location");
-        assert_eq!(strict_view.as_str(), Ok("/strict"));
+        assert_eq!(strict_view.to_str(), Ok("/strict"));
         let strict_owned = <Location as SingleValueField>::decode_owned(strict.clone()).expect("valid strict owned location");
         assert_eq!(<Location as SingleValueField>::as_field_value(&strict_owned), &strict);
 
@@ -662,7 +698,7 @@ mod tests {
             normalized: None,
         };
         assert_eq!(
-            malformed.as_str().expect_err("malformed private storage is not UTF-8").kind(),
+            malformed.to_str().expect_err("malformed private storage is not UTF-8").kind(),
             DecodeErrorKind::InvalidSyntax
         );
     }

@@ -113,19 +113,19 @@ the remaining drivers.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/arty_io_core">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb-6x2tli5_1EbHa2d8ex6UDMbFAwWRUvvy2cbogFLdTx-l9JhZIGCbGFydHlfaW9fY29yZWUwLjUuMQ
- [__link0]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=IoContext
- [__link1]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=Driver
- [__link10]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=DriverOptions
- [__link11]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=DriverOptions
- [__link12]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=Driver::waker
- [__link13]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=Driver::shutdown
- [__link14]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=DriverError
- [__link2]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=Driver::execute_cycle
- [__link3]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=IoContext::ContextOptions
- [__link4]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=DriverRole::Primary
- [__link5]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=DriverOptions
- [__link6]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=Cycle::max_wait
- [__link7]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=DriverRole::Secondary
- [__link8]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=IoContext::driver
- [__link9]: https://docs.rs/arty_io_core/0.5.1/arty_io_core/?search=DriverOptions::thread
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQb-6x2tli5_1EbHa2d8ex6UDMbFAwWRUvvy2cbogFLdTx-l9JhZIGCbGFydHlfaW9fY29yZWUwLjYuMA
+ [__link0]: https://docs.rs/arty_io_core/0.6.0/arty_io_core/?search=IoContext
+ [__link1]: https://docs.rs/arty_io_core/0.6.0/arty_io_core/?search=Driver
+ [__link10]: https://docs.rs/arty_io_core/0.6.0/arty_io_core/?search=DriverOptions
+ [__link11]: https://docs.rs/arty_io_core/0.6.0/arty_io_core/?search=DriverOptions
+ [__link12]: https://docs.rs/arty_io_core/0.6.0/arty_io_core/?search=Driver::waker
+ [__link13]: https://docs.rs/arty_io_core/0.6.0/arty_io_core/?search=Driver::shutdown
+ [__link14]: https://docs.rs/arty_io_core/0.6.0/arty_io_core/?search=DriverError
+ [__link2]: https://docs.rs/arty_io_core/0.6.0/arty_io_core/?search=Driver::execute_cycle
+ [__link3]: https://docs.rs/arty_io_core/0.6.0/arty_io_core/?search=IoContext::ContextOptions
+ [__link4]: https://docs.rs/arty_io_core/0.6.0/arty_io_core/?search=DriverRole::Primary
+ [__link5]: https://docs.rs/arty_io_core/0.6.0/arty_io_core/?search=DriverOptions
+ [__link6]: https://docs.rs/arty_io_core/0.6.0/arty_io_core/?search=Cycle::max_wait
+ [__link7]: https://docs.rs/arty_io_core/0.6.0/arty_io_core/?search=DriverRole::Secondary
+ [__link8]: https://docs.rs/arty_io_core/0.6.0/arty_io_core/?search=IoContext::driver
+ [__link9]: https://docs.rs/arty_io_core/0.6.0/arty_io_core/?search=DriverOptions::thread

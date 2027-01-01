@@ -3,13 +3,46 @@
 
 //! Source limits and error precedence across WebSocket fallback paths.
 
-#![cfg(feature = "headers-websocket")]
-
 use std::iter;
 
-use http_headers::headers::{SecWebSocketExtensions, SecWebSocketProtocol, SecWebSocketVersion};
+use http_headers::headers::{SecWebSocketAccept, SecWebSocketExtensions, SecWebSocketKey, SecWebSocketProtocol, SecWebSocketVersion};
+use http_headers::sink::{EncodedValues, FieldSink};
 use http_headers::source::{FieldLines, FieldSource};
-use http_headers::{DecodeError, DecodeErrorKind, DecodeMode, Field, FieldName, FieldValueRef};
+use http_headers::{DecodeError, DecodeErrorKind, DecodeMode, Field, FieldName, FieldValue, FieldValueRef};
+
+http_headers_simd_testing::define_test_map!();
+
+#[expect(clippy::unwrap_used, reason = "test failures provide sufficient context")]
+fn round_trip_field<H: Field>(wire: &str)
+where
+    H::Owned: Clone + PartialEq + std::fmt::Debug,
+{
+    let mut source = TestMap::default();
+    source
+        .set_values(H::name(), EncodedValues::single(FieldValue::from_str(wire).unwrap()))
+        .unwrap();
+    assert!(H::view(&source).unwrap().is_some());
+    let owned = H::owned(&source).unwrap().unwrap();
+    let mut sink = TestMap::default();
+    H::insert(&mut sink, owned.clone()).unwrap();
+    assert!(H::view(&sink).unwrap().is_some());
+    assert_eq!(H::owned(&sink).unwrap().unwrap(), owned);
+    assert_eq!(
+        sink.0.get(H::name()).unwrap().iter().map(FieldValue::as_bytes).collect::<Vec<_>>(),
+        [wire.as_bytes()]
+    );
+    H::remove(&mut sink);
+    assert!(H::view(&sink).unwrap().is_none());
+}
+
+#[test]
+fn websocket_family_round_trips_at_runtime() {
+    round_trip_field::<SecWebSocketAccept>("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+    round_trip_field::<SecWebSocketExtensions>("permessage-deflate");
+    round_trip_field::<SecWebSocketKey>("dGhlIHNhbXBsZSBub25jZQ==");
+    round_trip_field::<SecWebSocketProtocol>("chat, superchat");
+    round_trip_field::<SecWebSocketVersion>("13");
+}
 
 struct RawSource<'a> {
     name: &'static FieldName,
@@ -137,29 +170,13 @@ fn websocket_fallback_errors_preserve_kind_and_physical_line_index() {
     let protocol_token = Err(DecodeError::new(&FieldName::SecWebSocketProtocol, DecodeErrorKind::InvalidToken));
     let protocol_quote = Err(DecodeError::new(&FieldName::SecWebSocketProtocol, DecodeErrorKind::UnterminatedQuote).at_value(1));
     check::<SecWebSocketProtocol>(&[b"/", b"\"chat"], protocol_token, protocol_token);
-    check::<SecWebSocketProtocol>(&[b"chat", b"\"chat"], protocol_quote, protocol_token);
-    check::<SecWebSocketProtocol>(&[b"chat", b"\"chat", b"chat\""], protocol_quote, protocol_token);
+    check::<SecWebSocketProtocol>(&[b"chat", b"\"chat"], protocol_quote, protocol_quote);
+    check::<SecWebSocketProtocol>(&[b"chat", b"\"chat", b"chat\""], protocol_quote, protocol_quote);
 
     let extension_token = Err(DecodeError::new(&FieldName::SecWebSocketExtensions, DecodeErrorKind::InvalidToken));
     let extension_quote = Err(DecodeError::new(&FieldName::SecWebSocketExtensions, DecodeErrorKind::UnterminatedQuote).at_value(1));
     check::<SecWebSocketExtensions>(&[b"/", b"x;p=\"a"], extension_token, extension_token);
     check::<SecWebSocketExtensions>(&[b"x", b"x;p=\"a"], extension_quote, extension_quote);
     check::<SecWebSocketExtensions>(&[b"x;p=\"ab\"", b"x;p=\"a"], extension_quote, extension_quote);
-    check::<SecWebSocketExtensions>(&[b"x", b"\"x"], extension_quote, extension_token);
-}
-
-#[cfg(feature = "http")]
-#[test]
-fn http_websocket_versions_are_not_subject_to_custom_source_limits() {
-    let mut map = http::HeaderMap::new();
-    for _ in 0..128 {
-        map.append(http::header::SEC_WEBSOCKET_VERSION, http::HeaderValue::from_static("13"));
-    }
-    map.append(http::header::SEC_WEBSOCKET_VERSION, http::HeaderValue::from_static("255"));
-    for mode in [DecodeMode::Strict, DecodeMode::Relaxed] {
-        let borrowed = SecWebSocketVersion::view_with(&map, mode).unwrap().unwrap();
-        let owned = SecWebSocketVersion::owned_with(&map, mode).unwrap().unwrap();
-        assert_eq!(borrowed.versions().collect::<Vec<_>>(), [13, 255]);
-        assert_eq!(owned.versions().collect::<Vec<_>>(), [13, 255]);
-    }
+    check::<SecWebSocketExtensions>(&[b"x", b"\"x"], extension_quote, extension_quote);
 }

@@ -534,8 +534,10 @@ impl<T> PanicAwareCell<T> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::pin::Pin;
+    use std::task::Context;
 
+    use future_assert::FutureTestExt as _;
     use thread_aware::Relocator;
 
     use super::*;
@@ -547,12 +549,26 @@ mod tests {
     #[test]
     fn merger_state_debug_is_opaque() {
         let state = MergerState::<String, String>::new();
+        let key = String::from("known-key");
+        let payload = String::from("known-payload");
+        let cell = Arc::new(PanicAwareCell::new());
+        let result = cell
+            .get_or_init({
+                let payload = payload.clone();
+                async move { payload }
+            })
+            .unwrap_ready()
+            .clone();
+        assert_eq!(result, Ok(payload.clone()));
+        state.entries.insert(key.clone(), Arc::downgrade(&cell));
 
-        assert_eq!(format!("{state:?}"), "MergerState { entries: DashMap<...> }");
+        let rendered = format!("{state:?}");
+        assert!(!rendered.is_empty());
+        assert!(!rendered.contains(&key));
+        assert!(!rendered.contains(&payload));
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
     fn merger_can_be_relocated_between_threads() {
         let mut merger = Merger::<String, String, PerThread>::new();
         let cell = Arc::new(PanicAwareCell::new());
@@ -599,32 +615,38 @@ mod tests {
         assert!(Arc::ptr_eq(&result, &other_cell));
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn cleanup_after_completion() {
+    #[test]
+    fn cleanup_after_completion() {
         let group: Merger<String, String> = Merger::new();
         assert!(group.is_empty());
 
         // Single call should clean up after completion
-        let result = group.execute("key1", || async { "Result".to_string() }).await;
+        let result = group.execute("key1", || async { "Result".to_string() }).unwrap_ready();
         assert_eq!(result, Ok("Result".to_string()));
         assert!(group.is_empty(), "Map should be empty after single call completes");
 
         // Multiple concurrent calls should clean up after all complete
-        let futures: Vec<_> = (0..10)
-            .map(|_| {
-                group.execute("key2", || async {
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                    "Result".to_string()
-                })
-            })
+        let (release, gate) = tokio::sync::oneshot::channel();
+        let mut leader = Box::pin(group.execute("key2", || async move {
+            gate.await.unwrap();
+            "Result".to_string()
+        }));
+        let mut followers: Vec<_> = (0..9)
+            .map(|_| Box::pin(group.execute("key2", || async { "Unreachable".to_string() })))
             .collect();
+        let mut context = Context::from_waker(std::task::Waker::noop());
+        assert!(Pin::new(&mut leader).poll(&mut context).is_pending());
+        for follower in &mut followers {
+            assert!(follower.as_mut().poll(&mut context).is_pending());
+        }
 
         // While in flight, map should have an entry
         assert_eq!(group.len(), 1);
 
-        for fut in futures {
-            assert_eq!(fut.await, Ok("Result".to_string()));
+        release.send(()).unwrap();
+        assert_eq!(leader.unwrap_ready(), Ok("Result".to_string()));
+        for follower in followers {
+            assert_eq!(follower.unwrap_ready(), Ok("Result".to_string()));
         }
 
         assert!(group.is_empty(), "Map should be empty after all concurrent calls complete");
@@ -636,7 +658,7 @@ mod tests {
 
         assert_eq!(group.len(), 3);
 
-        let (r1, r2, r3) = tokio::join!(fut1, fut2, fut3);
+        let (r1, r2, r3) = (fut1.unwrap_ready(), fut2.unwrap_ready(), fut3.unwrap_ready());
         assert_eq!(r1, Ok("A".to_string()));
         assert_eq!(r2, Ok("B".to_string()));
         assert_eq!(r3, Ok("C".to_string()));
@@ -644,24 +666,8 @@ mod tests {
         assert!(group.is_empty(), "Map should be empty after all keys complete");
     }
 
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn catch_unwind_works() {
-        // Verify that catch_unwind actually catches panics in async code
-        let result = AssertUnwindSafe(async {
-            panic!("test panic");
-            #[expect(unreachable_code, reason = "Required to satisfy return type after panic")]
-            42i32
-        })
-        .catch_unwind()
-        .await;
-
-        assert!(result.is_err(), "catch_unwind should catch the panic");
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn panic_aware_cell_catches_panic() {
+    #[test]
+    fn panic_aware_cell_catches_panic() {
         let cell = PanicAwareCell::<String>::new();
         let result = cell
             .get_or_init(async {
@@ -669,7 +675,7 @@ mod tests {
                 #[expect(unreachable_code, reason = "Required to satisfy return type after panic")]
                 "never".to_string()
             })
-            .await;
+            .unwrap_ready();
 
         let err = result.as_ref().unwrap_err();
         assert_eq!(err.message(), "test panic");

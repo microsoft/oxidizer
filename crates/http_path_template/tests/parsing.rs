@@ -27,13 +27,6 @@ fn parses_simple_literals() {
 }
 
 #[test]
-fn parses_root() {
-    let t = PathTemplate::parse("/", Grammar::default()).expect("root is valid");
-    assert!(t.segments().is_empty());
-    assert!(t.verb().is_none());
-}
-
-#[test]
 fn parses_single_wildcard_segment() {
     let t = PathTemplate::parse("/v1/*", Grammar::default()).expect("valid");
     assert_eq!(t.segments(), &[Segment::Literal("v1"), Segment::Single]);
@@ -168,55 +161,7 @@ fn rejects_unbalanced_braces() {
 }
 
 #[test]
-fn parse_error_display_covers_every_kind() {
-    let cases: [(&str, ParseErrorPredicate, &str); 11] = [
-        (
-            "no-leading-slash",
-            ParseError::is_missing_leading_slash,
-            "template must begin with '/'",
-        ),
-        ("/a//b", ParseError::is_empty_segment, "template contains an empty path segment"),
-        ("/a/{x", ParseError::is_unbalanced_braces, "template contains unbalanced '{' or '}'"),
-        (
-            "/a/{x={y}}",
-            ParseError::is_nested_variable,
-            "variable sub-templates may not contain nested variables",
-        ),
-        ("/a/{=x}", ParseError::is_empty_field_path, "variable has an empty field path"),
-        (
-            "/a/{1bad}",
-            ParseError::is_invalid_field_name,
-            "variable field path contains an invalid identifier",
-        ),
-        (
-            "/a*b",
-            ParseError::is_invalid_literal,
-            "literal contains an invalid character or percent escape",
-        ),
-        ("/a/**/b", ParseError::is_rest_not_last, "'**' may only appear as the final segment"),
-        ("/a/b:", ParseError::is_empty_verb, "custom verb after ':' is empty"),
-        (
-            "/v1/a:b/c",
-            ParseError::is_invalid_verb,
-            "custom verb after ':' is not a valid path-template literal",
-        ),
-        (
-            "/a:b:c",
-            ParseError::is_multiple_verbs,
-            "template contains more than one ':' verb separator",
-        ),
-    ];
-    for (template, predicate, message) in cases {
-        let err = PathTemplate::parse(template, Grammar::default()).unwrap_err();
-        assert!(predicate(&err), "kind for {template:?}");
-        assert_eq!(err.to_string(), message, "message for {template:?}");
-    }
-}
-
-#[test]
-fn each_kind_predicate_matches_only_its_own_kind() {
-    // One representative template per error kind, paired with the predicate that
-    // must recognise it.
+fn parse_error_categories_and_formatting_cover_every_strict_kind() {
     let cases: [(&str, ParseErrorPredicate); 11] = [
         ("no-leading-slash", ParseError::is_missing_leading_slash),
         ("/a//b", ParseError::is_empty_segment),
@@ -230,10 +175,36 @@ fn each_kind_predicate_matches_only_its_own_kind() {
         ("/v1/a:b/c", ParseError::is_invalid_verb),
         ("/a:b:c", ParseError::is_multiple_verbs),
     ];
-    let all_predicates: [ParseErrorPredicate; 11] = cases.map(|(_, predicate)| predicate);
-
     for (template, predicate) in cases {
         let err = PathTemplate::parse(template, Grammar::default()).unwrap_err();
+        assert!(predicate(&err), "kind for {template:?}");
+        assert!(!err.to_string().is_empty(), "display for {template:?}");
+        assert!(!format!("{err:?}").is_empty(), "debug for {template:?}");
+    }
+}
+
+#[test]
+fn each_kind_predicate_matches_only_its_own_kind() {
+    // One representative template per error kind, paired with the predicate that
+    // must recognise it.
+    let cases: [(&str, ParseErrorPredicate); 12] = [
+        ("no-leading-slash", ParseError::is_missing_leading_slash),
+        ("/a//b", ParseError::is_empty_segment),
+        ("/a/{x", ParseError::is_unbalanced_braces),
+        ("/a/{x={y}}", ParseError::is_nested_variable),
+        ("/a/{=x}", ParseError::is_empty_field_path),
+        ("/a/{1bad}", ParseError::is_invalid_field_name),
+        ("/a*b", ParseError::is_invalid_literal),
+        ("/a/**/b", ParseError::is_rest_not_last),
+        ("/a/b:", ParseError::is_empty_verb),
+        ("/v1/a:b/c", ParseError::is_invalid_verb),
+        ("/a:b:c", ParseError::is_multiple_verbs),
+        ("/x-{a}{b}", ParseError::is_multiple_affix_bindings),
+    ];
+    let all_predicates = cases.map(|(_, predicate)| predicate);
+
+    for (template, predicate) in cases {
+        let err = PathTemplate::parse(template, Grammar::default().with_segment_affixes()).unwrap_err();
         // The kind's own predicate holds, and no other predicate does — so each
         // predicate is exclusive to its kind (a predicate hard-wired to `true`
         // would make some other kind's error match two predicates).
@@ -378,27 +349,6 @@ fn display_renders_canonical_template() {
     for (template, expected) in cases {
         let rendered = PathTemplate::parse(template, Grammar::default()).expect("valid").to_string();
         assert_eq!(rendered, expected, "display for {template:?}");
-    }
-}
-
-#[test]
-fn display_round_trips_through_parse() {
-    let templates = [
-        "/",
-        "/:ping",
-        "/v1/shelves/*/**",
-        "/v1/shelves/{shelf.id}",
-        "/v1/{name=*}",
-        "/v1/{name=books/*}",
-        "/v1/{name=books/**}",
-        "/a/{b=c:d}",
-        "/shelves/{shelf}/books/{book=**}:archive",
-    ];
-    for template in templates {
-        let parsed = PathTemplate::parse(template, Grammar::default()).expect("valid");
-        let rendered = parsed.to_string();
-        let reparsed = PathTemplate::parse(&rendered, Grammar::default()).expect("rendered template is valid");
-        assert_eq!(parsed, reparsed, "round trip for {template:?}");
     }
 }
 

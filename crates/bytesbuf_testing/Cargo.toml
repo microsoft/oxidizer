@@ -1,0 +1,33 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+[package]
+name = "bytesbuf_testing"
+description = "Testing utilities for bytesbuf."
+version = "0.0.0"
+publish = false
+
+edition = { workspace = true }
+rust-version = { workspace = true }
+authors = { workspace = true }
+license = { workspace = true }
+homepage = { workspace = true }
+include = { workspace = true }
+
+[package.metadata.coverage-gate]
+min-lines-percent = 0
+
+[package.metadata.cargo_check_external_types]
+allowed_external_types = ["*"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_SystemInformation",
+] }
+
+[lints]
+workspace = true

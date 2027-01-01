@@ -123,6 +123,8 @@ impl pb::Library for InMemoryLibrary {
         let theme = match request.genre() {
             Genre::History => "history",
             Genre::Science => "science",
+            Genre::Inf => "inf",
+            Genre::Nan => "nan",
             Genre::Unspecified => return Err(Status::invalid_argument("genre is required")),
         };
         let shelves = vec![Shelf {

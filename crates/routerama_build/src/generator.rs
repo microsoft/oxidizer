@@ -47,9 +47,11 @@ pub struct Generator {
 }
 
 impl Generator {
-    /// Creates an empty generator that emits an enum named `route_type` (which
-    /// must be a valid Rust identifier), `pub` when `public` and private
-    /// otherwise.
+    /// Creates an empty generator for a route enum named `route_type`.
+    ///
+    /// `route_type` must be a valid Rust identifier. When `public` is `true`,
+    /// the generated enum and its `resolve` method are emitted as `pub`;
+    /// otherwise they are private.
     #[must_use]
     pub fn new(route_type: impl Into<String>, public: bool) -> Self {
         Self {
@@ -101,11 +103,5 @@ impl Generator {
     #[must_use]
     pub fn generate(&self) -> TokenStream {
         crate::codegen::generate(&self.routes, &self.route_type, self.public, self.full_api, &self.runtime)
-    }
-
-    /// Generates the route table of the routes, which the `#[resolver]` macro
-    /// uses to implement `RouteTable`.
-    pub(crate) fn generate_route_table(&self) -> TokenStream {
-        crate::codegen::generate_route_table(&self.routes, &self.runtime)
     }
 }

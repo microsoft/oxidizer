@@ -167,18 +167,20 @@ impl<'a, 'query> IntoIterator for &'a QueryPairs<'query> {
 /// Parses a raw query string into its [`QueryPairs`].
 ///
 /// Keys without `=` are treated as having an empty value. No percent-decoding
-/// is performed; callers needing it should decode beforehand.
+/// is performed. Split first so escaped separators remain part of the value.
+/// Pass the raw pairs to `decode_request`, which decodes each component once.
 ///
 /// # Examples
 ///
 /// ```
-/// use rest_over_grpc::codegen_helpers::parse_query;
+/// use rest_over_grpc::codegen_helpers::{RequestBodyKind, decode_request, parse_query};
 ///
-/// let pairs = parse_query("theme=history&show_deleted&limit=10");
-/// assert_eq!(
-///     pairs.as_slice(),
-///     [("theme", "history"), ("show_deleted", ""), ("limit", "10")]
-/// );
+/// let pairs = parse_query("theme=a%26b%3Dc&flag");
+/// assert_eq!(pairs.as_slice(), [("theme", "a%26b%3Dc"), ("flag", "")]);
+/// let fields: std::collections::BTreeMap<String, String> =
+///     decode_request(pairs.as_slice(), b"", RequestBodyKind::None)?;
+/// assert_eq!(fields["theme"], "a&b=c");
+/// # Ok::<(), rest_over_grpc::codegen_helpers::TranscodeError>(())
 /// ```
 #[must_use]
 pub fn parse_query(query: &str) -> QueryPairs<'_> {

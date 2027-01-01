@@ -18,7 +18,8 @@ fn coarse_stopwatch_tracks_running_state() {
     *started_at = Some(crate::coarse_time::Timestamp::for_test(Duration::from_nanos(5)));
 
     stopwatch.restart();
-    assert_eq!(stopwatch.elapsed(), Duration::ZERO);
+    assert!(stopwatch.is_running());
+    assert_eq!(stopwatch.elapsed, Duration::ZERO);
 
     stopwatch.reset();
     assert!(!stopwatch.is_running());
@@ -35,7 +36,10 @@ fn coarse_stopwatch_tracks_running_state() {
 
 #[test]
 fn coarse_start_and_restart_preserve_lifecycle_invariants() {
-    let existing = crate::coarse_time::Timestamp::for_test(Duration::from_nanos(5));
+    // The sentinel is far beyond any plausible system uptime on direct-duration
+    // Windows/Linux backends, but is small enough to add to Instant::now() without
+    // overflowing on macOS/Miri.
+    let existing = crate::coarse_time::Timestamp::for_test(Duration::from_secs(u64::from(u32::MAX)));
     let mut stopwatch = Stopwatch {
         source: StopwatchSource::Coarse {
             started_at: Some(existing),
@@ -54,5 +58,6 @@ fn coarse_start_and_restart_preserve_lifecycle_invariants() {
     let StopwatchSource::Coarse { started_at } = stopwatch.source else {
         panic!("the test constructs a coarse stopwatch");
     };
-    assert_eq!(started_at, Some(crate::coarse_time::Timestamp::for_test(Duration::ZERO)));
+    let restarted_at = started_at.unwrap();
+    assert_ne!(restarted_at, existing);
 }

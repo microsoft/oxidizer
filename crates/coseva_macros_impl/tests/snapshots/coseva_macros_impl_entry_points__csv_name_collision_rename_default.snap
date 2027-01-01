@@ -1,0 +1,9 @@
+---
+source: crates/coseva_macros_impl/tests/coseva_macros_impl_entry_points.rs
+description: "// Copyright (c) Microsoft Corporation.\n// Licensed under the MIT License.\n\n//! A `rename` colliding with another field's default name is rejected for the\n//! same reason as two explicit renames: the collision is what matters, not how\n//! either name was arrived at.\n\nuse coseva::encoding::CsvDecode;\n\n#[derive(CsvDecode)]\nstruct Row {\n    a: String,\n    #[csv(rename = \"a\")]\n    b: String,\n}\n"
+---
+::core::compile_error! {
+    "the CSV name `a` is already used by field `a`, making typed header matching ambiguous; give one of them a distinct `#[csv(rename = \"...\")]`"
+}
+
+span 7..13 in "    b: String,": "String"

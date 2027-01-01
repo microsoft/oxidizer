@@ -4,7 +4,7 @@
 [package]
 name = "fetch_tls"
 description = "TLS configuration for the fetch crate."
-version = "0.5.3"
+version = "0.5.4"
 readme = "README.md"
 keywords = ["oxidizer", "tls", "fetch", "http", "client"]
 categories = ["network-programming"]
@@ -60,7 +60,6 @@ rustls = { workspace = true, features = [
 rustls-pki-types = { workspace = true, features = ["alloc", "std"] }
 
 [dev-dependencies]
-insta = { workspace = true }
 native-tls = { workspace = true, features = ["alpn"] }
 rstest = { workspace = true }
 # Tests always use both backends. This development dependency lets `cargo test`

@@ -13,6 +13,17 @@ use crate::{DecodeError, DecodeErrorKind, FieldName};
 /// This models the basic HTTP range grammar, not a `BCP 47` registry or extended
 /// language ranges. Equality is ASCII case-insensitive. No case normalization,
 /// locale fallback or matching policy is applied.
+///
+/// # Examples
+///
+/// ```rust
+/// use http_headers::headers::LanguageRange;
+///
+/// let range = LanguageRange::parse("en-US")?;
+/// assert_eq!(range.primary().map(|t| t.as_str()), Some("en"));
+/// assert_eq!(range, LanguageRange::parse("EN-us")?);
+/// # Ok::<(), http_headers::DecodeError>(())
+/// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct LanguageRange<'a> {
     token: NegotiationToken<'a>,
@@ -80,13 +91,20 @@ impl<'a> LanguageRange<'a> {
 
     /// Compares a complete range without ASCII case distinctions.
     #[must_use]
-    pub fn eq_ignore_ascii_case(self, other: &str) -> bool {
-        self.token.eq_ignore_ascii_case(other)
+    pub fn eq_ignore_ascii_case(self, other: impl AsRef<str>) -> bool {
+        self.token.eq_ignore_ascii_case(other.as_ref())
     }
 }
 
 impl fmt::Display for LanguageRange<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.token.fmt(f)
+    }
+}
+
+impl AsRef<str> for LanguageRange<'_> {
+    #[inline]
+    fn as_ref(&self) -> &str {
+        self.as_str()
     }
 }

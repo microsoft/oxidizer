@@ -3,7 +3,6 @@
 
 //! Field-byte validation and constructor/parser identity for range headers.
 
-#![cfg(feature = "headers-range")]
 #![expect(clippy::unwrap_used, reason = "test fixture and round-trip failures provide sufficient context")]
 
 use std::str;
@@ -28,7 +27,8 @@ impl FieldSource for Source<'_> {
 }
 
 fn assert_forbidden_field_bytes_are_rejected(wire: &[u8]) {
-    assert_eq!(FieldValue::from_bytes(wire).unwrap_err(), InvalidFieldValue);
+    let error: InvalidFieldValue = FieldValue::from_bytes(wire).unwrap_err();
+    assert_eq!(error.to_string(), "invalid HTTP field value");
     let strict = <ContentRange as SingleValueField>::decode_view(FieldValueRef::new(wire)).unwrap_err();
     assert_eq!(strict.header(), &FieldName::ContentRange);
     for mode in [DecodeMode::Strict, DecodeMode::Relaxed] {
@@ -204,14 +204,6 @@ fn assert_range_round_trip(value: &RangeOwned) {
     assert_eq!(&reparsed, value);
     assert_eq!(reparsed.is_bytes(), value.is_bytes());
     assert_eq!(reparsed.extension_range_set(), value.extension_range_set());
-    #[cfg(feature = "serde")]
-    {
-        let json = serde_json::to_string(value).unwrap();
-        let decoded: RangeOwned = serde_json::from_str(&json).unwrap();
-        assert_eq!(&decoded, value);
-        assert_eq!(decoded.is_bytes(), value.is_bytes());
-        assert_eq!(decoded.as_field_value().as_bytes(), value.as_field_value().as_bytes());
-    }
 }
 
 fn assert_content_range_round_trip(value: &ContentRangeOwned) {
@@ -219,14 +211,6 @@ fn assert_content_range_round_trip(value: &ContentRangeOwned) {
     assert_eq!(&reparsed, value);
     assert_eq!(reparsed.byte_range(), value.byte_range());
     assert_eq!(reparsed.extension_payload(), value.extension_payload());
-    #[cfg(feature = "serde")]
-    {
-        let json = serde_json::to_string(value).unwrap();
-        let decoded: ContentRangeOwned = serde_json::from_str(&json).unwrap();
-        assert_eq!(&decoded, value);
-        assert_eq!(decoded.byte_range(), value.byte_range());
-        assert_eq!(decoded.as_field_value().as_bytes(), value.as_field_value().as_bytes());
-    }
 }
 
 #[test]

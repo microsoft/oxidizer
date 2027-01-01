@@ -3,7 +3,7 @@
 
 [package]
 name = "future_assert"
-version = "0.1.0"
+version = "0.1.1"
 description = "Manual polling assertions for futures in tests, without an async runtime."
 readme = "README.md"
 keywords = ["async", "future", "testing", "assert", "poll"]

@@ -3,13 +3,12 @@
 
 //! Version 13 decoding retains complete version-set and source validation.
 
-#![cfg(all(feature = "http", feature = "headers-websocket"))]
 #![expect(clippy::unwrap_used, reason = "test failures provide sufficient context")]
 
 use http::{HeaderMap, HeaderValue};
 use http_headers::headers::SecWebSocketVersion;
 use http_headers::source::{FieldLines, FieldSource, MAX_CUSTOM_FIELD_LINES};
-use http_headers::{DecodeErrorKind, DecodeMode, Field, FieldName, FieldValue};
+use http_headers::{DecodeErrorKind, DecodeMode, FieldName, FieldValue};
 
 fn assert_versions(source: &impl FieldSource, expected: &[u8]) {
     for mode in [DecodeMode::Strict, DecodeMode::Relaxed] {

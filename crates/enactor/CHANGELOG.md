@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.4.2] - 2026-12-25
+
+- ✨ Features
+
+  - implement ThreadAware for ActorRef and expand the docs ([#1202](https://github.com/microsoft/oxidizer/pull/1202))
+
+- ⚡ Performance
+
+  - skip idle timer and control queue work on receive ([#1206](https://github.com/microsoft/oxidizer/pull/1206))
+
+- ✔️ Tasks
+
+  - Release 2026-12-20 ([#1207](https://github.com/microsoft/oxidizer/pull/1207))
+
+## [0.3.0] - 2026-12-17
+
+- ⚠️ Breaking
+
+  - apply review follow-ups and add spawn_with, on_start and supervisor events ([#1097](https://github.com/microsoft/oxidizer/pull/1097))
+
+- 📚 Documentation
+
+  - show each crate's own logo at the top of its README ([#1098](https://github.com/microsoft/oxidizer/pull/1098))
+
 ## [0.2.0] - 2026-12-09
 
 - Breaking: Replace `oneshot` with `performables` in `Reply::channel()` (`OneshotReceiver`) and `Reply::send()` (`performables::Error`).

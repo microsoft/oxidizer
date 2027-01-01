@@ -11,7 +11,10 @@ use tick::Clock;
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(
+    miri,
+    ignore = "Native Tokio loopback TCP and Wiremock server calls are unavailable in Miri; native transport tests cover connection telemetry."
+)]
 #[tokio::test]
 async fn tokio_transport_emits_connection_events() {
     let server = MockServer::start().await;
@@ -41,6 +44,7 @@ async fn tokio_transport_emits_connection_events() {
                 .body("connecting to a remote endpoint")
                 .dimension("fetch.runtime", "tokio")
                 .dimension("fetch.transport", "hyper")
+                .dimension("fetch.io", "tokio")
                 .dimension("http.client.name", "books_client")
                 .dimension("server.address", address.ip().to_string())
                 .dimension("server.port", address.port())
@@ -50,6 +54,7 @@ async fn tokio_transport_emits_connection_events() {
                 .body("connected to server")
                 .dimension("fetch.runtime", "tokio")
                 .dimension("fetch.transport", "hyper")
+                .dimension("fetch.io", "tokio")
                 .dimension("http.client.connection.setup.duration", 0.0)
                 .dimension("http.client.name", "books_client")
                 .dimension("network.protocol.version", "1")
@@ -62,4 +67,4 @@ async fn tokio_transport_emits_connection_events() {
     );
 }
 
-testing_aids::init_tracing!();
+testing::init_tracing!();

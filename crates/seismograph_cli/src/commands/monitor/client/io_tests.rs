@@ -11,6 +11,7 @@ use seismograph_protocol::transport::Listener;
 use seismograph_protocol::write_response;
 
 use super::*;
+use crate::commands::test_support::{accept_bounded, accept_bounded_while, read_request_bounded};
 
 fn descriptor(io: &MonitorIo) -> (Directory, MonitorDescriptor) {
     let directory = Directory::current(io).unwrap();
@@ -35,40 +36,13 @@ fn hello(descriptor: &MonitorDescriptor) -> Response {
     }
 }
 
-fn accept(listener: &Listener) -> Connection {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        match listener.accept() {
-            Ok(stream) => return stream,
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                assert!(Instant::now() < deadline, "client did not connect for the scripted conversation");
-                thread::sleep(Duration::from_millis(1));
-            }
-            Err(error) => panic!("scripted accept failed: {error}"),
-        }
-    }
-}
-
-fn read_request(stream: &Connection) -> Result<(u64, Request), seismograph_protocol::Error> {
-    let mut reader = stream.try_clone().unwrap();
-    let (completed, completion) = std::sync::mpsc::channel();
-    let worker = thread::spawn(move || completed.send(seismograph_protocol::read_request(&mut reader)).unwrap());
-    let result = completion.recv_timeout(Duration::from_secs(5));
-    if result.is_err() {
-        stream.close().unwrap();
-    }
-    worker.join().unwrap();
-    result.unwrap()
-}
-
 fn serve(io: &MonitorIo, descriptor: &MonitorDescriptor, conversations: Vec<Vec<(Request, Response)>>) -> JoinHandle<()> {
     let listener = Listener::bind(io, descriptor).unwrap();
-    listener.set_nonblocking(true).unwrap();
     thread::spawn(move || {
         for conversation in conversations {
-            let mut stream = accept(&listener);
+            let mut stream = accept_bounded(&listener);
             for (request, response) in conversation {
-                let (id, actual) = read_request(&stream).unwrap();
+                let (id, actual) = read_request_bounded(&stream).unwrap();
                 assert_eq!(actual, request);
                 write_response(&mut stream, id, &response).unwrap();
             }
@@ -127,21 +101,12 @@ fn truncated_handshake_is_not_mistaken_for_an_optional_capability() {
     let (io, _) = MonitorIo::new_mocked();
     let (_, descriptor) = descriptor(&io);
     let listener = Listener::bind(&io, &descriptor).unwrap();
-    listener.set_nonblocking(true).unwrap();
 
     thread::scope(|scope| {
         let worker = scope.spawn(|| handshake(&io, &descriptor));
-        let mut stream = loop {
-            match listener.accept() {
-                Ok(stream) => break stream,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    assert!(!worker.is_finished(), "handshake returned without connecting");
-                    thread::yield_now();
-                }
-                Err(error) => panic!("scripted accept failed: {error}"),
-            }
-        };
-        assert_eq!(read_request(&stream).unwrap(), (1, Request::Hello));
+        let mut stream = accept_bounded_while(&listener, || worker.is_finished());
+        assert!(!worker.is_finished(), "handshake returned without connecting");
+        assert_eq!(read_request_bounded(&stream).unwrap(), (1, Request::Hello));
         stream.write_all(b"SGMP").unwrap();
         drop(stream);
         let result = worker.join().unwrap();
@@ -273,12 +238,11 @@ fn version_probe_preserves_a_failed_request_after_handshake() {
     let (io, control) = MonitorIo::new_mocked();
     let (_, descriptor) = descriptor(&io);
     let listener = Listener::bind(&io, &descriptor).unwrap();
-    listener.set_nonblocking(true).unwrap();
 
     thread::scope(|scope| {
         let client = scope.spawn(|| server_version(&io, &descriptor));
-        let mut stream = accept(&listener);
-        assert_eq!(read_request(&stream).unwrap(), (1, Request::Hello));
+        let mut stream = accept_bounded_while(&listener, || client.is_finished());
+        assert_eq!(read_request_bounded(&stream).unwrap(), (1, Request::Hello));
         control.fail_next(IoOperation::WriteTimeout, io::ErrorKind::PermissionDenied.into());
         write_response(&mut stream, 1, &hello(&descriptor)).unwrap();
 
@@ -390,19 +354,18 @@ fn oversized_probe_responses_do_not_hide_healthy_monitors() {
         io.publish_descriptor(&directory, &healthy).unwrap();
         let healthy_worker = serve_discoverable(&io, &healthy);
         let listener = Listener::bind(&io, &malicious).unwrap();
-        listener.set_nonblocking(true).unwrap();
         let malicious_worker = thread::spawn(move || {
-            let mut stream = accept(&listener);
-            assert_eq!(read_request(&stream).unwrap(), (1, Request::Hello));
+            let mut stream = accept_bounded(&listener);
+            assert_eq!(read_request_bounded(&stream).unwrap(), (1, Request::Hello));
             let request_id = if probe == Request::Hello {
                 1
             } else {
                 write_response(&mut stream, 1, &hello(&malicious)).unwrap();
                 drop(stream);
-                stream = accept(&listener);
-                assert_eq!(read_request(&stream).unwrap(), (1, Request::Hello));
+                stream = accept_bounded(&listener);
+                assert_eq!(read_request_bounded(&stream).unwrap(), (1, Request::Hello));
                 write_response(&mut stream, 1, &hello(&malicious)).unwrap();
-                assert_eq!(read_request(&stream).unwrap(), (2, Request::ReadServerVersion));
+                assert_eq!(read_request_bounded(&stream).unwrap(), (2, Request::ReadServerVersion));
                 2
             };
             let mut header = Vec::new();
@@ -430,11 +393,10 @@ fn trickling_probe_times_out_and_discovery_continues() {
     io.publish_descriptor(&directory, &healthy).unwrap();
     let healthy_worker = serve_discoverable(&io, &healthy);
     let listener = Listener::bind(&io, &malicious).unwrap();
-    listener.set_nonblocking(true).unwrap();
     let (completed, completion) = std::sync::mpsc::channel();
     let worker = thread::spawn(move || completed.send(discover(&io)).unwrap());
-    let mut peer = accept(&listener);
-    assert_eq!(read_request(&peer).unwrap(), (1, Request::Hello));
+    let mut peer = accept_bounded(&listener);
+    assert_eq!(read_request_bounded(&peer).unwrap(), (1, Request::Hello));
     let waits = || {
         control
             .operations()
@@ -443,23 +405,28 @@ fn trickling_probe_times_out_and_discovery_continues() {
             .count()
     };
     let wait_for_block = |before| {
-        let watchdog = Instant::now() + Duration::from_secs(5);
-        while waits() <= before {
-            assert!(Instant::now() < watchdog, "probe did not reach its next read wait");
-            thread::yield_now();
-        }
+        crate::commands::test_support::wait_until("probe read wait", || waits() > before);
     };
     let before = waits();
+    // The zero-time advance wakes an already-parked reader without changing
+    // mock time; a fresh `Wait` confirms it is blocked on the current read.
     control.advance_time(Duration::ZERO);
     wait_for_block(before);
     let before = waits();
     control.advance_time(Duration::from_secs(9));
     wait_for_block(before);
-    let before = waits();
+    let before_ops = control.operations().len();
     peer.write_all(b"SGMP").unwrap();
-    wait_for_block(before);
+    crate::commands::test_support::wait_until("follow-up probe read", || {
+        let operations = control.operations();
+        let operations = &operations[before_ops..];
+        operations
+            .iter()
+            .position(|operation| *operation == IoOperation::Read)
+            .is_some_and(|read_index| operations[read_index + 1..].contains(&IoOperation::Wait))
+    });
     control.advance_time(Duration::from_secs(1));
-    let result = completion.recv_timeout(Duration::from_secs(5));
+    let result = testing::recv_with_watchdog(&completion);
     peer.close().unwrap();
     let discovery = result.unwrap().unwrap();
     assert_eq!(discovery.instances.len(), 1);
@@ -527,14 +494,13 @@ fn required_metadata_responses_reject_eof_truncation_and_io_failures() {
     let (io, control) = MonitorIo::new_mocked();
     let (_, descriptor) = descriptor(&io);
     let listener = Listener::bind(&io, &descriptor).unwrap();
-    listener.set_nonblocking(true).unwrap();
 
     thread::scope(|scope| {
         let client = scope.spawn(|| server_version(&io, &descriptor));
-        let mut peer = accept(&listener);
-        assert_eq!(read_request(&peer).unwrap(), (1, Request::Hello));
+        let mut peer = accept_bounded_while(&listener, || client.is_finished());
+        assert_eq!(read_request_bounded(&peer).unwrap(), (1, Request::Hello));
         write_response(&mut peer, 1, &hello(&descriptor)).unwrap();
-        assert_eq!(read_request(&peer).unwrap(), (2, Request::ReadServerVersion));
+        assert_eq!(read_request_bounded(&peer).unwrap(), (2, Request::ReadServerVersion));
         let waits = || {
             control
                 .operations()
@@ -543,12 +509,10 @@ fn required_metadata_responses_reject_eof_truncation_and_io_failures() {
                 .count()
         };
         let before = waits();
+        // The zero-time advance wakes an already-parked reader without changing
+        // mock time; a fresh `Wait` confirms it is blocked on the current read.
         control.advance_time(Duration::ZERO);
-        let watchdog = Instant::now() + Duration::from_secs(5);
-        while waits() <= before {
-            assert!(Instant::now() < watchdog, "client did not block on its response read");
-            thread::yield_now();
-        }
+        crate::commands::test_support::wait_until("client response read wait", || waits() > before);
         control.fail_next(IoOperation::Read, io::ErrorKind::TimedOut.into());
         // Write one byte while the client is blocked inside read() so its follow-up read() hits the injected error.
         let mut frame = Vec::new();
@@ -560,18 +524,18 @@ fn required_metadata_responses_reject_eof_truncation_and_io_failures() {
         ));
 
         let client = scope.spawn(|| server_version(&io, &descriptor));
-        let mut peer = accept(&listener);
-        assert_eq!(read_request(&peer).unwrap(), (1, Request::Hello));
+        let mut peer = accept_bounded_while(&listener, || client.is_finished());
+        assert_eq!(read_request_bounded(&peer).unwrap(), (1, Request::Hello));
         write_response(&mut peer, 1, &hello(&descriptor)).unwrap();
-        assert_eq!(read_request(&peer).unwrap(), (2, Request::ReadServerVersion));
+        assert_eq!(read_request_bounded(&peer).unwrap(), (2, Request::ReadServerVersion));
         write_response(&mut peer, 2, &Response::ServerVersion("current".into())).unwrap();
         assert_eq!(client.join().unwrap().unwrap(), "current");
 
         let client = scope.spawn(|| server_version(&io, &descriptor));
-        let mut peer = accept(&listener);
-        assert_eq!(read_request(&peer).unwrap(), (1, Request::Hello));
+        let mut peer = accept_bounded_while(&listener, || client.is_finished());
+        assert_eq!(read_request_bounded(&peer).unwrap(), (1, Request::Hello));
         write_response(&mut peer, 1, &hello(&descriptor)).unwrap();
-        assert_eq!(read_request(&peer).unwrap(), (2, Request::ReadServerVersion));
+        assert_eq!(read_request_bounded(&peer).unwrap(), (2, Request::ReadServerVersion));
         peer.write_all(b"SGMP").unwrap();
         drop(peer);
         assert!(matches!(
@@ -580,10 +544,10 @@ fn required_metadata_responses_reject_eof_truncation_and_io_failures() {
         ));
 
         let client = scope.spawn(|| server_version(&io, &descriptor));
-        let mut peer = accept(&listener);
-        assert_eq!(read_request(&peer).unwrap(), (1, Request::Hello));
+        let mut peer = accept_bounded_while(&listener, || client.is_finished());
+        assert_eq!(read_request_bounded(&peer).unwrap(), (1, Request::Hello));
         write_response(&mut peer, 1, &hello(&descriptor)).unwrap();
-        assert_eq!(read_request(&peer).unwrap(), (2, Request::ReadServerVersion));
+        assert_eq!(read_request_bounded(&peer).unwrap(), (2, Request::ReadServerVersion));
         drop(peer);
         assert!(matches!(
             client.join().unwrap(),
@@ -591,10 +555,10 @@ fn required_metadata_responses_reject_eof_truncation_and_io_failures() {
         ));
 
         let client = scope.spawn(|| recorder_activity(&io, &descriptor));
-        let mut peer = accept(&listener);
-        assert_eq!(read_request(&peer).unwrap(), (1, Request::Hello));
+        let mut peer = accept_bounded_while(&listener, || client.is_finished());
+        assert_eq!(read_request_bounded(&peer).unwrap(), (1, Request::Hello));
         write_response(&mut peer, 1, &hello(&descriptor)).unwrap();
-        assert_eq!(read_request(&peer).unwrap(), (2, Request::ReadRecorderActivity));
+        assert_eq!(read_request_bounded(&peer).unwrap(), (2, Request::ReadRecorderActivity));
         drop(peer);
         assert!(matches!(
             client.join().unwrap(),

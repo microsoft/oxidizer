@@ -12,6 +12,18 @@ use crate::{DecodeError, DecodeErrorKind, FieldName, validate};
 ///
 /// Original spelling is preserved. This type is for negotiation components,
 /// not case-sensitive HTTP methods or arbitrary parameter values.
+///
+/// # Examples
+///
+/// ```rust
+/// use http_headers::headers::NegotiationToken;
+///
+/// let a = NegotiationToken::new("Text")?;
+/// let b = NegotiationToken::new("text")?;
+/// assert_eq!(a, b);
+/// assert_eq!(a.as_str(), "Text");
+/// # Ok::<(), http_headers::DecodeError>(())
+/// ```
 #[derive(Clone, Copy, Debug)]
 pub struct NegotiationToken<'a>(&'a str);
 
@@ -44,8 +56,8 @@ impl<'a> NegotiationToken<'a> {
 
     /// Compares a spelling without ASCII case distinctions.
     #[must_use]
-    pub fn eq_ignore_ascii_case(self, other: &str) -> bool {
-        self.0.eq_ignore_ascii_case(other)
+    pub fn eq_ignore_ascii_case(self, other: impl AsRef<str>) -> bool {
+        self.0.eq_ignore_ascii_case(other.as_ref())
     }
 }
 
@@ -84,5 +96,12 @@ impl Hash for NegotiationToken<'_> {
 impl fmt::Display for NegotiationToken<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.0)
+    }
+}
+
+impl AsRef<str> for NegotiationToken<'_> {
+    #[inline]
+    fn as_ref(&self) -> &str {
+        self.0
     }
 }

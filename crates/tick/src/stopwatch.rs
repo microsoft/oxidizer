@@ -45,7 +45,7 @@ enum StopwatchSource {
     },
 }
 
-#[cfg(all(test, any(target_os = "linux", windows), not(miri)))]
+#[cfg(test)]
 mod tests;
 
 impl Stopwatch {

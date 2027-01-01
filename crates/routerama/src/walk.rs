@@ -52,9 +52,11 @@ impl Walk<'_, '_> {
                         key.len() == bytes.len() && key.first() == bytes.first()
                     ) && key == bytes
                 });
-                let first_affix = node.affix.iter().enumerate().find(|(_, (prefix, suffix, _))| {
-                    bytes.len() > prefix.len() + suffix.len() && bytes.starts_with(prefix.as_bytes()) && bytes.ends_with(suffix.as_bytes())
-                });
+                let first_affix = node
+                    .affix
+                    .iter()
+                    .enumerate()
+                    .find(|(_, (prefix, suffix, _))| affix_matches(bytes, prefix, suffix));
 
                 if node.affix.is_empty()
                     && node.single.is_none()
@@ -78,11 +80,13 @@ impl Walk<'_, '_> {
                     {
                         pending.push(WalkAction::Node(single, depth + 1));
                     }
-                    // #[gamma::skip(call.replace_with_default, call_result.default, tag = "equivalent", reason = "Zero only requeues earlier nonmatching affixes and at most the already explored first match; immutable path matching repeats the same failure before later alternatives")]
-                    let skip = first_pending_affix(first_affix.map(|(index, _)| index), literal.is_none());
-                    for (prefix, suffix, child) in node.affix.iter().skip(skip).rev() {
-                        if pending_affix_matches(bytes, prefix, suffix) {
-                            pending.push(WalkAction::Node(child, depth + 1));
+                    if let Some((index, _)) = first_affix {
+                        // #[gamma::skip(call.replace_with_default, call_result.default, reason = "Affixes before index do not match this segment, and when literal is None re-queuing index only revisits the identical already-explored subtree if it fails")]
+                        let skip = first_pending_affix(index, literal.is_none());
+                        for (prefix, suffix, child) in node.affix.iter().skip(skip).rev() {
+                            if affix_matches(bytes, prefix, suffix) {
+                                pending.push(WalkAction::Node(child, depth + 1));
+                            }
                         }
                     }
 
@@ -143,15 +147,11 @@ impl Walk<'_, '_> {
     }
 }
 
-fn first_pending_affix(first: Option<usize>, literal_missing: bool) -> usize {
-    first.map_or(
-        // #[gamma::skip(literal.int_increment, reason = "With no matching affix, skipping an additional nonmatching edge cannot remove a queued alternative")]
-        0,
-        |index| usize::from(literal_missing) + index,
-    )
+fn first_pending_affix(first: usize, literal_missing: bool) -> usize {
+    usize::from(literal_missing) + first
 }
 
-fn pending_affix_matches(bytes: &[u8], prefix: &str, suffix: &str) -> bool {
+fn affix_matches(bytes: &[u8], prefix: &str, suffix: &str) -> bool {
     bytes.len() > prefix.len() + suffix.len() && bytes.starts_with(prefix.as_bytes()) && bytes.ends_with(suffix.as_bytes())
 }
 
@@ -164,10 +164,9 @@ mod tests {
 
     #[test]
     fn pending_affixes_skip_only_the_directly_explored_match_and_require_nonempty_complete_captures() {
-        assert_eq!(super::first_pending_affix(Some(0), true), 1);
-        assert_eq!(super::first_pending_affix(Some(2), true), 3);
-        assert_eq!(super::first_pending_affix(Some(2), false), 2);
-        assert_eq!(super::first_pending_affix(None, false), 0);
+        assert_eq!(super::first_pending_affix(0, true), 1);
+        assert_eq!(super::first_pending_affix(2, true), 3);
+        assert_eq!(super::first_pending_affix(2, false), 2);
         for (bytes, prefix, suffix, expected) in [
             ("pre-x.txt", "pre-", ".txt", true),
             ("pre-.txt", "pre-", ".txt", false),
@@ -175,7 +174,7 @@ mod tests {
             ("pre-x.bad", "pre-", ".txt", false),
             (".txt", "", ".txt", false),
         ] {
-            assert_eq!(super::pending_affix_matches(bytes.as_bytes(), prefix, suffix), expected, "{bytes}");
+            assert_eq!(super::affix_matches(bytes.as_bytes(), prefix, suffix), expected, "{bytes}");
         }
     }
 
@@ -191,7 +190,8 @@ mod tests {
         ignore = "deep path segment-limit sweep is covered natively; other Miri tests exercise route walking"
     )]
     fn deep_paths_beyond_max_segments_return_none_without_panicking() {
-        // Exercise paths well beyond each resolver's configured depth.
+        // Exercise paths well beyond each resolver's configured depth and assert exact winners,
+        // captures, trailing-slash semantics, and method misses.
         let mk = |name: &str, pattern: &str| {
             Route::new(
                 name,
@@ -199,33 +199,154 @@ mod tests {
                 PathTemplate::parse(pattern, Grammar::default().with_segment_affixes()).expect("valid template"),
             )
         };
-        let route_sets: &[&[(&str, &str)]] = &[
-            &[("Lit", "/a/b/c")],
-            &[("Single", "/{a}/{b}/{c}")],
-            &[("Short", "/a/{x}"), ("Long", "/a/{x}/{y}/{z}")],
-            &[("Rest", "/a/**"), ("Var", "/a/{x}")],
-            &[("Affix", "/img-{id}.png"), ("Var", "/a/{x}")],
-            &[("SingleRest", "/{a}/{b}/**")],
-        ];
         let checked_depths = if cfg!(miri) { 8 } else { 40 };
         let very_deep_segments = if cfg!(miri) { 64 } else { 500 };
-        for routes in route_sets {
-            let router = RawResolver::new(routes.iter().map(|(name, pattern)| mk(name, pattern)));
-            for depth in 0..checked_depths {
-                let mut path = String::from("/a");
-                for i in 0..depth {
-                    let _ = write!(path, "/s{i}");
-                }
-                let _ = router.resolve("GET", &path);
-                let _ = router.resolve("GET", &format!("{path}/"));
-                let _ = router.resolve("POST", &format!("{path}:verb"));
-            }
-            let mut very_deep = String::new();
-            for i in 0..very_deep_segments {
-                let _ = write!(very_deep, "/{i}");
-            }
-            let _ = router.resolve("GET", &very_deep);
+        let mut very_deep = String::new();
+        for i in 0..very_deep_segments {
+            let _ = write!(very_deep, "/{i}");
         }
+
+        // Case 1: Fixed literal route `/a/b/c`.
+        let lit = RawResolver::new([mk("Lit", "/a/b/c")]);
+        assert_eq!(lit.resolve("GET", "/a/b/c").expect("Lit matches").name(), "Lit");
+        for depth in 0..checked_depths {
+            let mut path = String::from("/a");
+            for i in 0..depth {
+                let _ = write!(path, "/s{i}");
+            }
+            assert!(lit.resolve("GET", &path).is_none(), "Lit should miss {path}");
+            assert!(lit.resolve("GET", &format!("{path}/")).is_none());
+            assert!(lit.resolve("POST", &format!("{path}:verb")).is_none());
+        }
+        assert!(lit.resolve("GET", &very_deep).is_none());
+
+        // Case 2: Fixed 3-segment capture `/{a}/{b}/{c}`.
+        let single = RawResolver::new([mk("Single", "/{a}/{b}/{c}")]);
+        for depth in 0..checked_depths {
+            let mut path = String::from("/a");
+            for i in 0..depth {
+                let _ = write!(path, "/s{i}");
+            }
+            let matched = single.resolve("GET", &path);
+            if depth == 2 {
+                let hit = matched.expect("Single matches 3-segment path");
+                assert_eq!(hit.name(), "Single");
+                assert_eq!(hit.capture("a"), Some("a"));
+                assert_eq!(hit.capture("b"), Some("s0"));
+                assert_eq!(hit.capture("c"), Some("s1"));
+            } else {
+                assert!(matched.is_none(), "Single should miss {path}");
+            }
+            assert!(single.resolve("GET", &format!("{path}/")).is_none());
+            assert!(single.resolve("POST", &format!("{path}:verb")).is_none());
+        }
+        assert!(single.resolve("GET", &very_deep).is_none());
+
+        // Case 3: Short + Long fixed-depth captures `/a/{x}` and `/a/{x}/{y}/{z}`.
+        let short_long = RawResolver::new([mk("Short", "/a/{x}"), mk("Long", "/a/{x}/{y}/{z}")]);
+        for depth in 0..checked_depths {
+            let mut path = String::from("/a");
+            for i in 0..depth {
+                let _ = write!(path, "/s{i}");
+            }
+            let matched = short_long.resolve("GET", &path);
+            match depth {
+                1 => {
+                    let hit = matched.expect("Short matches 2-segment path");
+                    assert_eq!(hit.name(), "Short");
+                    assert_eq!(hit.capture("x"), Some("s0"));
+                }
+                3 => {
+                    let hit = matched.expect("Long matches 4-segment path");
+                    assert_eq!(hit.name(), "Long");
+                    assert_eq!(hit.capture("x"), Some("s0"));
+                    assert_eq!(hit.capture("y"), Some("s1"));
+                    assert_eq!(hit.capture("z"), Some("s2"));
+                }
+                _ => assert!(matched.is_none(), "Short/Long should miss {path}"),
+            }
+            assert!(short_long.resolve("GET", &format!("{path}/")).is_none());
+            assert!(short_long.resolve("POST", &format!("{path}:verb")).is_none());
+        }
+        assert!(short_long.resolve("GET", &very_deep).is_none());
+
+        // Case 4: Rest `/a/**` vs single-segment `/a/{x}`.
+        let rest_var = RawResolver::new([mk("Rest", "/a/**"), mk("Var", "/a/{x}")]);
+        for depth in 0..checked_depths {
+            let mut path = String::from("/a");
+            for i in 0..depth {
+                let _ = write!(path, "/s{i}");
+            }
+            let hit = rest_var.resolve("GET", &path).expect("Rest or Var matches /a/...");
+            if depth == 1 {
+                assert_eq!(hit.name(), "Var");
+                assert_eq!(hit.capture("x"), Some("s0"));
+            } else {
+                assert_eq!(hit.name(), "Rest");
+            }
+            // Trailing empty segment does not match `{x}`, so `Rest` wins for every trailing-slash path.
+            let trailing_path = format!("{path}/");
+            let trailing = rest_var
+                .resolve("GET", &trailing_path)
+                .expect("Rest matches trailing slash under /a/");
+            assert_eq!(trailing.name(), "Rest");
+            assert!(rest_var.resolve("POST", &format!("{path}:verb")).is_none());
+        }
+        assert!(rest_var.resolve("GET", &very_deep).is_none());
+
+        // Case 5: Affix `/img-{id}.png` vs `/a/{x}`.
+        let affix_var = RawResolver::new([mk("Affix", "/img-{id}.png"), mk("Var", "/a/{x}")]);
+        let affix_hit = affix_var.resolve("GET", "/img-42.png").expect("Affix matches");
+        assert_eq!(affix_hit.name(), "Affix");
+        assert_eq!(affix_hit.capture("id"), Some("42"));
+        for depth in 0..checked_depths {
+            let mut path = String::from("/a");
+            for i in 0..depth {
+                let _ = write!(path, "/s{i}");
+            }
+            let matched = affix_var.resolve("GET", &path);
+            if depth == 1 {
+                let hit = matched.expect("Var matches /a/s0");
+                assert_eq!(hit.name(), "Var");
+                assert_eq!(hit.capture("x"), Some("s0"));
+            } else {
+                assert!(matched.is_none(), "Affix/Var should miss {path}");
+            }
+            assert!(affix_var.resolve("GET", &format!("{path}/")).is_none());
+            assert!(affix_var.resolve("POST", &format!("{path}:verb")).is_none());
+        }
+        assert!(affix_var.resolve("GET", &very_deep).is_none());
+
+        // Case 6: Two captures followed by rest `/{a}/{b}/**`.
+        let single_rest = RawResolver::new([mk("SingleRest", "/{a}/{b}/**")]);
+        for depth in 0..checked_depths {
+            let mut path = String::from("/a");
+            for i in 0..depth {
+                let _ = write!(path, "/s{i}");
+            }
+            let matched = single_rest.resolve("GET", &path);
+            let trailing_path = format!("{path}/");
+            let trailing = single_rest.resolve("GET", &trailing_path);
+            if depth == 0 {
+                assert!(matched.is_none(), "SingleRest requires at least two non-empty segments");
+                assert!(trailing.is_none(), "trailing empty segment cannot fill {{b}}");
+            } else {
+                let hit = matched.expect("SingleRest matches paths with >= 2 segments");
+                assert_eq!(hit.name(), "SingleRest");
+                assert_eq!(hit.capture("a"), Some("a"));
+                assert_eq!(hit.capture("b"), Some("s0"));
+
+                let trailing_hit = trailing.expect("SingleRest matches trailing slash once {{a}} and {{b}} are filled");
+                assert_eq!(trailing_hit.name(), "SingleRest");
+                assert_eq!(trailing_hit.capture("a"), Some("a"));
+                assert_eq!(trailing_hit.capture("b"), Some("s0"));
+            }
+            assert!(single_rest.resolve("POST", &format!("{path}:verb")).is_none());
+        }
+        let deep_hit = single_rest.resolve("GET", &very_deep).expect("SingleRest matches very deep path");
+        assert_eq!(deep_hit.name(), "SingleRest");
+        assert_eq!(deep_hit.capture("a"), Some("0"));
+        assert_eq!(deep_hit.capture("b"), Some("1"));
     }
 
     #[test]

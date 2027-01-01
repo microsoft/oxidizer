@@ -217,9 +217,9 @@ deadlines. Ready results are checked before expiry. Individual parks stay below
 Windows' infinite-timeout sentinel, without resetting the original budget after
 a spurious wake.
 
-The [ready benchmarks](../benches/performables_ready.rs) separate setup and
+The [ready benchmarks](../../performables_benches/benches/performables_ready.rs) separate setup and
 teardown from measured operations. The
-[watch benchmarks](../benches/performables_watch.rs) retain workers between
+[watch benchmarks](../../performables_benches/benches/performables_watch.rs) retain workers between
 samples and include dispatch barriers equally for every control.
 `std::time::Instant` measures that interval. The standard watch control is a
 mutex-backed fixture, not a watch primitive provided by `std`. Its semantics and
@@ -228,7 +228,9 @@ cancellation cost must remain explicit when interpreting comparisons.
 ## Mutation watchdogs
 
 Progress deadlines are test scaffolding, not behavioral timeout contracts.
-They are disabled with `testing_aids::is_mutation_testing`; test-only clock setup
+They are disabled with `testing::watchdogs_disabled()` under Miri, which avoids
+fixed-deadline failures from interpreter overhead, and during mutation testing,
+which lets Gamma report non-termination as a timeout. Test-only clock setup
 inside a production adapter belongs in a `cfg(test)` helper rather than in its
 mutation-selected body. The mutation runner still fails on non-termination.
 Review progress-breaking variants from actual Gamma findings before adding narrow

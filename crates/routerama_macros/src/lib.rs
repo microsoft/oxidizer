@@ -4,6 +4,15 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 //! Procedural macros for [`routerama`](https://docs.rs/routerama).
+//!
+//! Import these macros through the [`routerama`](https://docs.rs/routerama)
+//! facade crate rather than depending on `routerama_macros` directly:
+//!
+//! - `routerama::resolver` — generates route resolvers for path enums
+//!   ([checked examples](https://docs.rs/routerama/latest/routerama/attr.resolver.html)).
+//! - `routerama::query::FromQuery` and `routerama::query::ToQuery` — derive
+//!   query-string decoding and encoding when the `query` feature is enabled
+//!   ([checked examples](https://docs.rs/routerama/latest/routerama/query/index.html)).
 
 use proc_macro::TokenStream;
 
@@ -43,57 +52,26 @@ use proc_macro::TokenStream;
 /// unrelated lifetimes are unrestricted.
 ///
 /// Compatible `serde` attributes - `rename`, `rename_all`, `alias`, `default`,
-/// `flatten`, and `skip` - are also honored. If both attribute sets specify a
-/// rename, their values must agree.
+/// `flatten`, `skip`, and `deny_unknown_fields` - are also honored. If both
+/// attribute sets specify a rename, their values must agree.
+///
+/// `deny_unknown_fields` from either the `query` or compatible `serde`
+/// spelling on a flattened descendant enables strictness for the outer query
+/// type. An unclaimed parameter is rejected only after the outer type's direct
+/// and flattened fields have had a chance to claim it.
 ///
 /// # Example
 ///
-/// ```ignore
-/// use routerama::query::FromQuery;
-///
-/// #[derive(Debug, PartialEq, FromQuery)]
-/// #[query(rename_all = "camelCase", deny_unknown_fields)]
-/// struct Search<'q> {
-///     search_term: &'q str,
-///     #[query(alias = "limit")]
-///     max_results: Option<u32>,
-///     #[query(rename = "tag")]
-///     tags: Vec<String>,
-/// }
-///
-/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// let value = Search::from_query("searchTerm=rust&limit=10&tag=fast&tag=safe")?;
-/// assert_eq!(value.search_term, "rust");
-/// assert_eq!(value.max_results, Some(10));
-/// assert_eq!(value.tags, ["fast", "safe"]);
-/// # Ok(())
-/// # }
-/// ```
+/// See the [`FromQuery` trait](https://docs.rs/routerama/latest/routerama/query/trait.FromQuery.html).
 ///
 /// [`Default::default`]: core::default::Default::default
 /// [`Option`]: core::option::Option
 /// [`Vec`]: std::vec::Vec
 ///
-/// The obsolete `repeated` marker is rejected because [`Vec`] alone expresses
-/// repeated parameters:
+/// The obsolete `#[query(repeated)]` attribute is rejected because [`Vec`]
+/// already expresses repeated parameters.
 ///
-/// ```compile_fail
-/// #[derive(routerama::query::FromQuery)]
-/// struct Unsupported {
-///     #[query(repeated)]
-///     values: Vec<String>,
-/// }
-/// ```
-///
-/// Borrowing through distinct query lifetimes is rejected:
-///
-/// ```compile_fail
-/// #[derive(routerama::query::FromQuery)]
-/// struct Unsupported<'a, 'b> {
-///     first: &'a str,
-///     second: &'b str,
-/// }
-/// ```
+/// All fields that borrow from the query string must share one lifetime.
 #[proc_macro_derive(FromQuery, attributes(query, serde))]
 pub fn derive_from_query(input: TokenStream) -> TokenStream {
     routerama_build::macro_impl::derive_from_query(input.into()).into()
@@ -116,45 +94,30 @@ pub fn derive_from_query(input: TokenStream) -> TokenStream {
 /// It recognizes these field attributes:
 ///
 /// - `rename = "name"` changes the emitted parameter name.
-/// - `alias = "name"` declares a decoding-only alias. Encoding always uses the
-///   canonical field name, so aliases do not affect output.
+/// - `alias = "name"` declares a decoding alias. Encoding always emits the
+///   canonical field name, but aliases still count as claimed parameter names
+///   during schema ambiguity validation across direct and flattened fields.
 /// - `default` is accepted for symmetry with `FromQuery` and does not suppress
 ///   the encoded value.
-/// - `flatten` writes the fields of another `ToQuery` value.
+/// - `flatten` writes the fields of another `ToQuery` value. If any canonical
+///   output parameter name is claimed (as a canonical name or decoding alias)
+///   by another field across a flatten boundary, encoding fails with
+///   `ErrorKind::AmbiguousParameter` before writing any output, even when an
+///   involved field emits nothing (for example `None` or an empty `Vec`).
+///   Overlap strictly between decoding aliases of distinct canonical names does
+///   not cause this encoding error.
 /// - `skip` omits the field.
 ///
 /// `deny_unknown_fields` is accepted as a container attribute for types that
 /// derive both query traits, but it affects decoding only.
 ///
 /// Compatible `serde` attributes - `rename`, `rename_all`, `alias`, `default`,
-/// `flatten`, and `skip` - are also honored. If both attribute sets specify a
-/// rename, their values must agree.
+/// `flatten`, `skip`, and `deny_unknown_fields` - are also honored. If both
+/// attribute sets specify a rename, their values must agree.
 ///
 /// # Example
 ///
-/// ```ignore
-/// use routerama::query::ToQuery;
-///
-/// #[derive(ToQuery)]
-/// #[query(rename_all = "camelCase")]
-/// struct Search<'q> {
-///     search_term: &'q str,
-///     #[query(rename = "tag")]
-///     tags: Vec<&'q str>,
-/// }
-///
-/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// let value = Search {
-///     search_term: "rust language",
-///     tags: vec!["fast", "safe"],
-/// };
-/// assert_eq!(
-///     value.to_query_string()?,
-///     "searchTerm=rust+language&tag=fast&tag=safe"
-/// );
-/// # Ok(())
-/// # }
-/// ```
+/// See the [`ToQuery` trait](https://docs.rs/routerama/latest/routerama/query/trait.ToQuery.html).
 ///
 /// [`Option::None`]: core::option::Option::None
 /// [`Vec`]: std::vec::Vec

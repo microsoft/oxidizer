@@ -1,0 +1,48 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+[package]
+name = "tick_benches"
+description = "Benchmarks for the tick crate."
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+include.workspace = true
+publish = false
+
+[package.metadata.cargo_check_external_types]
+# Internal crate (publish = false). It has no public compatibility contract, so
+# allow all external types.
+allowed_external_types = ["*"]
+
+# Benchmark-only package: the library is empty and the benchmark targets are not
+# run by the regular test suite, so it may legitimately produce no coverage data.
+[package.metadata.coverage-gate]
+min-lines-percent = 0
+
+[features]
+default = []
+# Benchmarks `Stopwatch::new_coarse` with lower-overhead, lower-precision time.
+coarse-time = ["tick/coarse-time"]
+
+[dev-dependencies]
+criterion = { workspace = true, features = ["html_reports"] }
+metabench = { workspace = true }
+tick = { workspace = true }
+
+[[bench]]
+name = "tick_clock"
+harness = false
+
+[[bench]]
+name = "tick_instant"
+harness = false
+required-features = ["coarse-time"]
+
+# >>> anvil-managed: anvil-lints
+[lints]
+workspace = true
+# <<< anvil-managed: anvil-lints

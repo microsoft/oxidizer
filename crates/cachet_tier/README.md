@@ -74,10 +74,10 @@ for multi-tier caches with heterogeneous storage backends.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/cachet_tier">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbkK3ZIh7H21Qb8RI07wzt6w4b6hwplYQCIE0bNBusZa2PFF9hZIGCa2NhY2hldF90aWVyZTAuNi4z
- [__link0]: https://docs.rs/cachet_tier/0.6.3/cachet_tier/?search=CacheTier
- [__link1]: https://docs.rs/cachet_tier/0.6.3/cachet_tier/?search=CacheEntry
- [__link2]: https://docs.rs/cachet_tier/0.6.3/cachet_tier/?search=Error
- [__link3]: https://docs.rs/cachet_tier/0.6.3/cachet_tier/?search=CacheTier
- [__link4]: https://docs.rs/cachet_tier/0.6.3/cachet_tier/?search=CacheTier
- [__link5]: https://docs.rs/cachet_tier/0.6.3/cachet_tier/?search=DynamicCache
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQbPTp3K12xoq0biX-aGTYyb3AbSoAMzPxstf0bSr3SkQYGI9thYvRhcoQbkK3ZIh7H21Qb8RI07wzt6w4b6hwplYQCIE0bNBusZa2PFF9hZIGCa2NhY2hldF90aWVyZTAuNi40
+ [__link0]: https://docs.rs/cachet_tier/0.6.4/cachet_tier/?search=CacheTier
+ [__link1]: https://docs.rs/cachet_tier/0.6.4/cachet_tier/?search=CacheEntry
+ [__link2]: https://docs.rs/cachet_tier/0.6.4/cachet_tier/?search=Error
+ [__link3]: https://docs.rs/cachet_tier/0.6.4/cachet_tier/?search=CacheTier
+ [__link4]: https://docs.rs/cachet_tier/0.6.4/cachet_tier/?search=CacheTier
+ [__link5]: https://docs.rs/cachet_tier/0.6.4/cachet_tier/?search=DynamicCache

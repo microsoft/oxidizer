@@ -93,6 +93,149 @@
 //! }
 //! ```
 //!
+//! # Macro examples
+//!
+//! ## Bundle
+//!
+//! Use [`bundle`] when a type needs a compile-time dependency graph and a type-safe builder:
+//!
+//! ```
+//! #[derive(Clone)]
+//! pub struct Logger;
+//! #[derive(Clone)]
+//! pub struct Config;
+//! #[derive(Clone)]
+//! pub struct Database;
+//!
+//! impl Database {
+//!     pub fn connect(_url: &str, _logger: impl AsRef<Logger>) -> Self {
+//!         Self
+//!     }
+//! }
+//!
+//! #[fundle::bundle]
+//! pub struct AppState {
+//!     logger_1: Logger,
+//!     logger_2: Logger,
+//!     database: Database,
+//! }
+//!
+//! # fn main() {
+//! let app = AppState::builder()
+//!     .logger_1(|_| Logger)
+//!     .logger_2(|_| Logger)
+//!     .database(|builder| {
+//!         // Both fields have type Logger, so no automatic AsRef<Logger> is generated.
+//!         // Select logger_1 by field name.
+//!         Database::connect(
+//!             "db://localhost",
+//!             AppState!(select(builder) => Logger(logger_1)),
+//!         )
+//!     })
+//!     .build();
+//! let _ = app;
+//! # }
+//! ```
+//!
+//! ## Forwarding
+//!
+//! Use `#[forward]` to expose selected dependencies nested inside a bundle field:
+//!
+//! ```
+//! pub mod db {
+//!     #[derive(Clone)]
+//!     pub struct Connection;
+//! }
+//!
+//! #[derive(Clone)]
+//! pub struct Database {
+//!     connection: db::Connection,
+//! }
+//!
+//! impl AsRef<db::Connection> for Database {
+//!     fn as_ref(&self) -> &db::Connection {
+//!         &self.connection
+//!     }
+//! }
+//!
+//! #[derive(Clone)]
+//! pub struct Logger;
+//!
+//! #[fundle::bundle]
+//! pub struct AppState {
+//!     #[forward(db::Connection)]
+//!     database: Database,
+//!     logger: Logger,
+//! }
+//!
+//! # fn main() {
+//! let app = AppState::builder()
+//!     .database(|_| Database {
+//!         connection: db::Connection,
+//!     })
+//!     .logger(|_| Logger)
+//!     .build();
+//! let _: &db::Connection = app.as_ref();
+//! # }
+//! ```
+//!
+//! ## Dependencies
+//!
+//! Use [`deps`] to construct a dependency parameter object from any provider that implements
+//! the required `AsRef` conversions:
+//!
+//! ```
+//! #[derive(Clone)]
+//! pub struct Config;
+//! #[derive(Clone)]
+//! pub struct Database;
+//! #[derive(Clone)]
+//! pub struct Logger;
+//!
+//! #[fundle::bundle]
+//! pub struct Dependencies {
+//!     logger: Logger,
+//!     database: Database,
+//!     config: Config,
+//! }
+//!
+//! #[fundle::deps]
+//! pub struct ServiceDeps {
+//!     logger: Logger,
+//!     database: Database,
+//!     config: Config,
+//! }
+//!
+//! # fn main() {
+//! let dependencies = Dependencies::builder()
+//!     .logger(|_| Logger)
+//!     .database(|_| Database)
+//!     .config(|_| Config)
+//!     .build();
+//! let _service_deps = ServiceDeps::from(&dependencies);
+//! # }
+//! ```
+//!
+//! ## Newtypes
+//!
+//! Use [`newtype`] to distinguish multiple dependencies with the same underlying type:
+//!
+//! ```
+//! #[derive(Clone)]
+//! pub struct Logger;
+//!
+//! #[fundle::newtype]
+//! pub struct DatabaseLogger(Logger);
+//! #[fundle::newtype]
+//! pub struct FileLogger(Logger);
+//!
+//! #[fundle::deps]
+//! pub struct ServiceDeps {
+//!     database_logger: DatabaseLogger,
+//!     file_logger: FileLogger,
+//! }
+//! ```
+//!
 //! # Name Origin
 //!
 //! The name `fundle::bundle` comes from the "Take Your Daughter to Work Day" episode of the American version of The Office.
@@ -103,8 +246,46 @@
 #[doc(hidden)]
 pub mod exports;
 
-// Re-export proc macros from fundle_macros
-pub use fundle_macros::{bundle, deps, newtype};
+/// Define a bundle with a type-safe dependency-injection builder.
+///
+/// ```
+/// #[derive(Clone)]
+/// pub struct Value(u8);
+///
+/// #[fundle::bundle]
+/// pub struct Services {
+///     value: Value,
+/// }
+///
+/// # fn main() {
+/// let services = Services::builder().value(|_| Value(7)).build();
+/// let value: &Value = services.as_ref();
+/// assert_eq!(value.0, 7);
+/// # }
+/// ```
+pub use fundle_macros::bundle;
+/// Define a dependency object built from a source that provides each dependency.
+///
+/// ```
+/// #[fundle::deps]
+/// struct Dependencies {
+///     value: String,
+/// }
+///
+/// let dependencies = Dependencies::from(Box::new(String::from("ready")));
+/// assert_eq!(dependencies.value, "ready");
+/// ```
+pub use fundle_macros::deps;
+/// Wrap one dependency value in a distinct newtype.
+///
+/// ```
+/// #[fundle::newtype]
+/// struct Name(String);
+///
+/// let name = Name::from(Box::new(String::from("fundle")));
+/// assert_eq!(&*name, "fundle");
+/// ```
+pub use fundle_macros::newtype;
 
 // Internal helpers. These are used for type state pattern used by the `bundle` macro.
 // Specifically, if you do

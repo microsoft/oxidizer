@@ -4,7 +4,7 @@
 [package]
 name = "cachet_service"
 description = "Layered service integration for the cachet caching library."
-version = "0.6.3"
+version = "0.6.4"
 readme = "README.md"
 keywords = ["oxidizer", "caching", "concurrency"]
 categories = ["caching", "concurrency"]
@@ -34,7 +34,7 @@ cachet_tier = { workspace = true }
 layered = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+futures = { workspace = true, features = ["async-await", "executor"] }
 
 # >>> anvil-managed: anvil-lints
 [lints]

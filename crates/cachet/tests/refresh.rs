@@ -5,9 +5,7 @@
 
 #![cfg(test)]
 
-testing_aids::init_tracing!();
-
-mod support;
+testing::init_tracing!();
 
 mod refresh {
     use std::time::{Duration, SystemTime};
@@ -103,7 +101,11 @@ mod refresh_paths {
     use std::sync::Mutex;
     use std::time::Duration;
 
-    use cachet::{Cache, CacheEntry, CacheTier, Error, InsertOutcome, InsertPolicy, SizeError, TimeToRefresh};
+    use anyspawn::Spawner;
+    use cachet::{
+        Cache, CacheEntry, CacheEventHandler, CacheOperationEvent, CacheTier, CacheTierEvent, Error, InsertOutcome, InsertPolicy,
+        SizeError, TimeToRefresh,
+    };
     use cachet_tier::MockCache;
     use futures::channel::oneshot;
     use futures::executor::block_on;
@@ -135,7 +137,18 @@ mod refresh_paths {
         }
     }
 
-    use crate::support::Completion;
+    /// Signals the cache's refresh outcome before the task clears its in-flight entry.
+    struct Completion(Mutex<Option<oneshot::Sender<()>>>);
+
+    impl CacheEventHandler for Completion {
+        fn on_tier_event(&self, _: &CacheTierEvent<'_>) {}
+
+        fn on_operation_complete(&self, event: &CacheOperationEvent<'_>) {
+            if event.operation == "cache.refresh" {
+                self.0.lock().unwrap().take().unwrap().send(()).unwrap();
+            }
+        }
+    }
 
     fn run_refresh(primary: MockCache<String, i32>, fallback: MockCache<String, i32>, policy: InsertPolicy<i32>, reads: usize) {
         let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
@@ -150,7 +163,6 @@ mod refresh_paths {
                 })
                 .insert_policy(policy)
                 .event_handler(Completion(Mutex::new(Some(sender))));
-            #[cfg(feature = "logs")]
             let builder = builder.enable_logs();
             let cache = builder
                 .fallback(Cache::builder(clock).storage(fallback))
@@ -163,20 +175,18 @@ mod refresh_paths {
         });
     }
 
-    #[cfg(feature = "logs")]
     #[test]
     fn fallback_miss_logs_refresh_miss_telemetry() {
-        let capture = testing_aids::tracing_logs::Capture::new();
+        let capture = testing::tracing_logs::Capture::new();
         let _guard = tracing::subscriber::set_default(capture.subscriber());
         run_refresh(MockCache::new(), MockCache::new(), InsertPolicy::always(), 1);
         capture.assert_contains(cachet::telemetry::attributes::FIELD_EVENT);
         capture.assert_contains(cachet::telemetry::attributes::EVENT_REFRESH_MISS);
     }
 
-    #[cfg(feature = "logs")]
     #[test]
     fn fallback_error_logs_refresh_error_telemetry() {
-        let capture = testing_aids::tracing_logs::Capture::new();
+        let capture = testing::tracing_logs::Capture::new();
         let _guard = tracing::subscriber::set_default(capture.subscriber());
         let fallback = MockCache::new();
         fallback.fail_when(|_| true);
@@ -214,11 +224,25 @@ mod refresh_paths {
         run_refresh(primary, fallback, InsertPolicy::always(), 1);
     }
 
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn do_refresh_already_in_flight_returns_early() {
-        let fallback = MockCache::new();
-        run_refresh(MockCache::new(), fallback.clone(), InsertPolicy::always(), 2);
-        assert_eq!(fallback.operations().len(), 1);
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let _runtime_guard = runtime.enter();
+        let clock = Clock::new_frozen();
+        let cache = Cache::builder(clock.clone())
+            .storage(StalePrimary {
+                storage: MockCache::new(),
+                clock: clock.clone(),
+            })
+            .fallback(Cache::builder(clock).storage(MockCache::<String, i32>::new()))
+            .time_to_refresh(TimeToRefresh::new(Duration::ZERO, Spawner::new_tokio(None)))
+            .build();
+
+        block_on(async {
+            assert!(cache.get("key").await.unwrap().is_some());
+            assert_eq!(runtime.metrics().num_alive_tasks(), 1);
+            assert!(cache.get("key").await.unwrap().is_some());
+            assert_eq!(runtime.metrics().num_alive_tasks(), 1);
+        });
     }
 }

@@ -8,8 +8,8 @@ use arty_executor::TaskSet;
 use thread_aware::Owner;
 
 use super::as_blocking_task;
-use crate::runtime::worker::asynchronous::QueuedFactory;
 use crate::task::Context;
+use crate::task::preparation::RemoteFutureFactory;
 
 /// A placed async task waiting to run on a worker.
 ///
@@ -19,12 +19,12 @@ use crate::task::Context;
 /// cancels it.
 pub struct RemoteTask {
     /// The task until a worker starts it.
-    factory: Option<QueuedFactory>,
+    factory: Option<RemoteFutureFactory>,
     owner: Owner,
 }
 
 impl RemoteTask {
-    pub(crate) const fn new(factory: QueuedFactory, owner: Owner) -> Self {
+    pub(crate) const fn new(factory: RemoteFutureFactory, owner: Owner) -> Self {
         Self {
             factory: Some(factory),
             owner,
@@ -38,7 +38,7 @@ impl RemoteTask {
                 .factory
                 .take()
                 .expect("only this method takes the factory before the drop, and it consumes the task");
-            factory.into_inner().register(context.clone(), tasks);
+            factory.register(context, tasks);
         }
     }
 }
@@ -47,7 +47,7 @@ impl Drop for RemoteTask {
     fn drop(&mut self) {
         // The task can own the last `Runtime`, in its factory or in an observer from a `TaskSpawn`
         // hook. A pool can drop the task inside `submit_remote`, and that runtime must not wait on
-        // this thread for the pool call. The queued factory contains the panic of such a drop.
+        // this thread for the pool call. The remote factory contains the panic of such a drop.
         if let Some(factory) = self.factory.take() {
             as_blocking_task(|| drop(factory));
         }
@@ -69,7 +69,6 @@ mod tests {
 
     use super::*;
     use crate::runtime::thread::BlockingTask;
-    use crate::task::preparation::RemoteFutureFactory;
 
     /// Sends whether its thread runs a blocking task when it drops.
     struct SendsRunningJobOnDrop(mpsc::Sender<bool>);
@@ -87,7 +86,7 @@ mod tests {
         let factory = RemoteFutureFactory::new(move |_, _| drop(probe));
         let owner = ThreadBuilder::default().build(std::thread::current().id()).owner().clone();
 
-        drop(RemoteTask::new(QueuedFactory::new(factory), owner));
+        drop(RemoteTask::new(factory, owner));
 
         assert!(running.recv().unwrap());
         assert!(!BlockingTask::is_running_here());

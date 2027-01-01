@@ -3,7 +3,6 @@
 
 //! Semantic coverage for the Axum example.
 
-#![cfg(all(feature = "http", feature = "headers-cache-control", feature = "headers-user-agent"))]
 #![expect(clippy::unwrap_used, reason = "test failures provide sufficient context")]
 
 use axum::body::{Body, to_bytes};

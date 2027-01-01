@@ -3,8 +3,6 @@
 
 //! Scoped execution preserves owned and borrowed captures.
 
-#![cfg(feature = "rt")]
-
 use arty::runtime::Runtime;
 
 #[test]

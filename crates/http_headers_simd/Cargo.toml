@@ -4,7 +4,7 @@
 [package]
 name = "http_headers_simd"
 description = "SIMD implementation details for http_headers. Do not depend on this crate directly; use http_headers."
-version = "0.1.4"
+version = "0.1.5"
 readme = "README.md"
 edition.workspace = true
 rust-version.workspace = true
@@ -28,25 +28,46 @@ all-features = true
 [features]
 default = ["std"]
 std = []
-benchmarking = []
-test-util = []
+private-test-util = []
 
 [dev-dependencies]
 bolero = { workspace = true, features = ["std"] }
 criterion = { workspace = true }
+http_headers_simd_testing = { workspace = true }
 metabench = { path = "../metabench" }
 
 [[bench]]
 name = "http_headers_simd_no_std_dispatch"
 harness = false
 
+[[bench]]
+name = "http_headers_simd_differential"
+harness = false
+required-features = ["private-test-util"]
+
+[[test]]
+name = "uri_backend_boundaries"
+required-features = ["private-test-util"]
+
 [[test]]
 name = "vector_lane_boundaries"
-required-features = ["benchmarking"]
+required-features = []
 
 [[test]]
 name = "scanner_boundaries"
-required-features = ["benchmarking", "std"]
+required-features = []
+
+[[test]]
+name = "benchmarking_wrappers"
+required-features = ["private-test-util", "std"]
+
+[[test]]
+name = "http_headers_simd_test_util"
+required-features = ["private-test-util"]
+
+[[test]]
+name = "http_headers_simd_tracking_global_allocator"
+required-features = ["private-test-util", "std"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

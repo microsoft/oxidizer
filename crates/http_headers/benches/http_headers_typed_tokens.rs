@@ -17,7 +17,7 @@ fn allow_map() -> &'static HeaderMap {
     static MAP: OnceLock<HeaderMap> = OnceLock::new();
     MAP.get_or_init(|| {
         let mut map = HeaderMap::new();
-        map.insert("allow", HeaderValue::from_static("GET, HEAD, POST, CUSTOM, PURGE"));
+        map.insert("allow", HeaderValue::from_bytes(b"GET, HEAD, POST, CUSTOM, PURGE").unwrap());
         map
     })
 }
@@ -26,7 +26,7 @@ fn vary_map() -> &'static HeaderMap {
     static MAP: OnceLock<HeaderMap> = OnceLock::new();
     MAP.get_or_init(|| {
         let mut map = HeaderMap::new();
-        map.insert("vary", HeaderValue::from_static("Accept-Encoding, X-Tenant, X-Region"));
+        map.insert("vary", HeaderValue::from_bytes(b"Accept-Encoding, X-Tenant, X-Region").unwrap());
         map
     })
 }

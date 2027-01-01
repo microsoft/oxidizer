@@ -37,8 +37,9 @@ These are the primary crates built out of this repo:
 - [`cachet_service`](./crates/cachet_service/README.md) - Layered service integration for the cachet caching library.
 - [`cachet_tier`](./crates/cachet_tier/README.md) - Core cache tier trait and abstractions for building cache backends.
 - [`compressors`](./crates/compressors/README.md) - Streaming compression and decompression over bytesbuf byte sequences.
+- [`coseva`](./crates/coseva/README.md) - High-performance comma separated value reader/writer.
 - [`data_privacy`](./crates/data_privacy/README.md) - Mechanisms to classify, manipulate, and redact sensitive data.
-- [`enactor`](./crates/enactor/README.md) - Typed actors with prioritized lifecycle control for the Arty thread-per-core runtime.
+- [`enactor`](./crates/enactor/README.md) - Actors for the Arty thread-per-core runtime.
 - [`fetch`](./crates/fetch/README.md) - "Universal, composable and resilient HTTP client."
 - [`fetch_azure`](./crates/fetch_azure/README.md) - Azure SDK HTTP transport backed by the fetch HTTP client.
 - [`fetch_hyper`](./crates/fetch_hyper/README.md) - Hyper-based HTTP transport utilities for fetch.
@@ -62,6 +63,7 @@ These are the primary crates built out of this repo:
 - [`observed_destination_stdout`](./crates/observed_destination_stdout/README.md) - stdout destination for Observed pipeline.
 - [`observed_otel`](./crates/observed_otel/README.md) - OpenTelemetry destinations for the observed crate
 - [`observed_tracing`](./crates/observed_tracing/README.md) - Interoperability layer for observed and tracing
+- [`offspring`](./crates/offspring/README.md) - Child processes that stay contained, bounded, cancellable, and testable.
 - [`ohno`](./crates/ohno/README.md) - High-quality Rust error handling.
 - [`performables`](./crates/performables/README.md) - Thread-aware synchronization and ownership primitives.
 - [`plurality`](./crates/plurality/README.md) - A highly efficient pooling memory allocator.

@@ -29,8 +29,12 @@ confidence-threshold = 0.93
 unused-allowed-license = "allow"
 # <<< anvil-managed: anvil-deny-licenses
 
-# `webpki-root-certs` packages Mozilla's CA data under this data license.
-exceptions = [{ crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] }]
+exceptions = [
+    # `webpki-root-certs` packages Mozilla's CA data under this data license.
+    { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
+    # `xxhash-rust` is a workspace dependency licensed under the OSI-approved Boost Software License 1.0.
+    { crate = "xxhash-rust", allow = ["BSL-1.0"] },
+]
 
 # >>> anvil-managed: anvil-deny-bans
 [bans]

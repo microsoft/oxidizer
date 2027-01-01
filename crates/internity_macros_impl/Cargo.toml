@@ -3,7 +3,7 @@
 
 [package]
 name = "internity_macros_impl"
-version = "0.3.3"
+version = "0.3.4"
 description = "Procedural macro implementation for the internity crate."
 readme = "README.md"
 keywords = ["intern", "interner", "serde", "macro", "derive"]
@@ -41,7 +41,9 @@ quote = { workspace = true }
 syn = { workspace = true, features = ["full", "derive", "printing", "parsing", "extra-traits", "proc-macro", "clone-impls"] }
 
 [dev-dependencies]
+# Required by tests/derive_contracts.rs to assert exact error token ranges via Span::byte_range.
 proc-macro2 = { workspace = true, features = ["span-locations"] }
+syn = { workspace = true, features = ["visit"] }
 
 # >>> anvil-managed: anvil-lints
 [lints]

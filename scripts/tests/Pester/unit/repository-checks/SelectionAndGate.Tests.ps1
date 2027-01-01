@@ -76,7 +76,7 @@ Describe 'Get-RepositoryCheckSelection' {
     }
 
     It 'selects all OS-family checks when every required package is affected' {
-        $affected = "http_headers_simd@0.1.3`ninternity@0.3.2`ncompressors@0.1.0`nfetch@0.22.0`nmetabench@0.3.1`nrallocator@0.5.0`n"
+        $affected = "http_headers@0.1.4`nhttp_headers_simd@0.1.3`ninternity@0.3.2`ncompressors@0.1.0`nfetch@0.22.0`nmetabench@0.3.1`nrallocator@0.5.0`n"
         $linux = Get-RepositoryCheckSelection `
             -OsFamily linux `
             -AffectedSelection $affected `
@@ -92,7 +92,7 @@ Describe 'Get-RepositoryCheckSelection' {
 
         $linux.SimdNoStd | Should -BeTrue
         $linux.InternityNoStdSerde | Should -BeTrue
-        $linux.FeatureRegressionPackages | Should -Be @('compressors', 'fetch')
+        $linux.FeatureRegressionPackages | Should -Be @('compressors', 'fetch', 'http_headers', 'http_headers_simd')
         $linux.MetabenchNativeContracts | Should -BeTrue
         $windows.Internity32BitHandles | Should -BeTrue
         $macos.RallocatorMacos | Should -BeTrue

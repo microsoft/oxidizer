@@ -3,7 +3,6 @@
 
 //! Start and end events for the supervisor of an actor.
 
-use std::fmt;
 use std::sync::Arc;
 
 use futures::FutureExt;
@@ -16,8 +15,11 @@ use crate::{ActorEvent, ActorRef, Message};
 /// The type hides the message type of the supervisor, so the actor task and
 /// the task that reports the end of the actor need no type parameter for it.
 /// A clone sends to the same supervisor with the same `notify` closure.
-#[derive(Clone)]
-pub(crate) struct Supervisor(Arc<dyn Fn(ActorEvent) -> BoxFuture<'static, ()> + Send + Sync>);
+#[derive(Clone, derive_more::Debug)]
+pub(crate) struct Supervisor {
+    #[debug(skip)]
+    notify: Arc<dyn Fn(ActorEvent) -> BoxFuture<'static, ()> + Send + Sync>,
+}
 
 impl Supervisor {
     /// Sends each event to `supervisor`, as the message that `notify` makes from it.
@@ -27,30 +29,23 @@ impl Supervisor {
         F: Fn(ActorEvent) -> N + Send + Sync + 'static,
     {
         let supervisor = supervisor.clone();
-        Self(Arc::new(move |event| {
-            let supervisor = supervisor.clone();
-            let message = notify(event);
-            async move {
-                if let Err(closed) = supervisor.tell(message).await {
-                    // The supervisor mailbox is closed, so no actor is left to read the event.
-                    drop(closed);
+        Self {
+            notify: Arc::new(move |event| {
+                let supervisor = supervisor.clone();
+                let message = notify(event);
+                async move {
+                    // The supervisor can stop before the actor, so a failed send is not an error.
+                    let _ = supervisor.tell(message).await;
                 }
-            }
-            .boxed()
-        }))
+                .boxed()
+            }),
+        }
     }
 
     /// Sends `event` to the supervisor, and waits for mailbox space.
     ///
     /// If the supervisor mailbox is closed, the event is dropped.
     pub(crate) async fn send(&self, event: ActorEvent) {
-        (self.0)(event).await;
-    }
-}
-
-/// Prints only the type name, because the closure has no useful output.
-impl fmt::Debug for Supervisor {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Supervisor").finish_non_exhaustive()
+        (self.notify)(event).await;
     }
 }

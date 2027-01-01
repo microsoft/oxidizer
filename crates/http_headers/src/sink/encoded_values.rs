@@ -91,6 +91,10 @@ pub struct EncodedValuesIntoIter {
 /// [`Debug`](std::fmt::Debug) reports only the number of values and never
 /// exposes their contents.
 ///
+/// With the `serde` feature enabled, raw `EncodedValues` deserialization is
+/// exempt from the custom-source byte and line budgets enforced on typed
+/// headers.
+///
 /// # Examples
 ///
 /// ```rust

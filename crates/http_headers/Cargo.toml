@@ -4,7 +4,7 @@
 [package]
 name = "http_headers"
 description = "Fast, ergonomic typed HTTP headers with borrowed views."
-version = "0.1.4"
+version = "0.1.5"
 readme = "README.md"
 edition.workspace = true
 rust-version.workspace = true
@@ -26,7 +26,6 @@ all-features = true
 
 [features]
 default = ["headers-all"]
-benchmarking = ["http_headers_simd/benchmarking"]
 headers-all = [
     "headers-authorization",
     "headers-cache-control",
@@ -43,7 +42,7 @@ headers-all = [
     "headers-user-agent",
     "headers-websocket",
 ]
-headers-authorization = ["dep:base64", "dep:zeroize"]
+headers-authorization = ["dep:base64"]
 headers-cache-control = ["dep:compact_str"]
 headers-conditional = ["dep:httpdate", "headers-etag"]
 headers-content-length = []
@@ -72,10 +71,10 @@ http_headers_simd = { workspace = true, features = ["std"] }
 httpdate = { workspace = true, optional = true }
 idna = { workspace = true, optional = true, features = ["compiled_data", "std"] }
 itoa = { workspace = true }
-serde = { workspace = true, optional = true, features = ["derive", "std"] }
+serde = { workspace = true, optional = true, features = ["std"] }
 sha1 = { workspace = true, optional = true, features = ["std"] }
 smallvec = { workspace = true, features = ["const_new"] }
-zeroize = { workspace = true, optional = true, features = ["alloc"] }
+zeroize = { workspace = true, features = ["alloc"] }
 
 [dev-dependencies]
 alloc_tracker = { workspace = true }
@@ -88,7 +87,8 @@ criterion = { workspace = true }
 fluent-uri = { workspace = true, features = ["ipv_future"] }
 headers = { workspace = true }
 http = { workspace = true }
-http_headers_simd = { path = "../http_headers_simd", features = ["benchmarking", "std"] }
+http_headers_simd = { workspace = true, features = ["private-test-util", "std"] }
+http_headers_simd_testing = { workspace = true }
 httpdate = { workspace = true }
 idna = { workspace = true, features = ["compiled_data", "std"] }
 metabench = { path = "../metabench" }
@@ -98,7 +98,6 @@ serde_json = { workspace = true, features = ["std"] }
 sha1 = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "time"] }
 tower = { workspace = true, features = ["util"] }
-zeroize = { workspace = true, features = ["alloc"] }
 
 [[example]]
 name = "axum"
@@ -107,77 +106,105 @@ required-features = ["headers-cache-control", "headers-user-agent", "http"]
 [[bench]]
 name = "http_headers_micro"
 harness = false
-required-features = ["benchmarking", "http"]
+required-features = ["http", "headers-all"]
 
 [[bench]]
 name = "http_headers_storage"
 harness = false
-required-features = ["benchmarking", "http"]
+required-features = ["http", "headers-content-length", "headers-content-type"]
 
 [[bench]]
 name = "http_headers_per_header"
 harness = false
-required-features = ["benchmarking", "http"]
+required-features = ["http", "headers-all"]
 
 [[bench]]
 name = "http_headers_name_recognition"
 harness = false
-required-features = ["benchmarking", "http"]
+required-features = ["http"]
 
 [[bench]]
 name = "http_headers_policy"
 harness = false
-required-features = ["benchmarking", "http"]
+required-features = [
+    "http",
+    "headers-authorization",
+    "headers-cache-control",
+    "headers-location",
+    "headers-security",
+    "headers-set-cookie",
+]
 
 [[bench]]
 name = "http_headers_typed_tokens"
 harness = false
-required-features = ["benchmarking", "http", "headers-negotiation"]
+required-features = ["http", "headers-negotiation"]
 
 [[bench]]
 name = "http_headers_location_semantics"
 harness = false
-required-features = ["benchmarking", "http", "headers-location"]
+required-features = ["http", "headers-location"]
 
 [[bench]]
 name = "http_headers_authority_semantics"
 harness = false
-required-features = ["benchmarking", "http", "headers-negotiation", "headers-cors"]
+required-features = ["http", "headers-negotiation", "headers-cors"]
 
 [[bench]]
 name = "http_headers_negotiation_semantics"
 harness = false
-required-features = ["benchmarking", "http", "headers-negotiation"]
+required-features = ["http", "headers-negotiation"]
 
 [[bench]]
 name = "http_headers_protocol"
 harness = false
-required-features = ["benchmarking", "http"]
+required-features = [
+    "http",
+    "headers-conditional",
+    "headers-content-length",
+    "headers-cors",
+    "headers-etag",
+    "headers-negotiation",
+    "headers-range",
+    "headers-websocket",
+]
 
 [[bench]]
 name = "http_headers_websocket_shapes"
 harness = false
-required-features = ["benchmarking", "http"]
+required-features = ["http", "headers-websocket"]
 
 [[bench]]
 name = "http_headers_negotiation_shapes"
 harness = false
-required-features = ["benchmarking", "http"]
+required-features = ["http", "headers-content-type", "headers-negotiation"]
 
 [[bench]]
 name = "http_headers_auth_cors_shapes"
 harness = false
-required-features = ["benchmarking", "http"]
+required-features = ["http", "headers-authorization", "headers-content-length", "headers-cors"]
 
 [[bench]]
 name = "http_headers_conditional_range_shapes"
 harness = false
-required-features = ["benchmarking", "http"]
+required-features = ["http", "headers-conditional", "headers-etag", "headers-range"]
 
 [[bench]]
 name = "http_headers_policy_shapes"
 harness = false
-required-features = ["benchmarking", "http"]
+required-features = [
+    "http",
+    "headers-cache-control",
+    "headers-location",
+    "headers-security",
+    "headers-set-cookie",
+    "headers-user-agent",
+]
+
+[[bench]]
+name = "http_headers_encoding_serde"
+harness = false
+required-features = ["http", "serde", "headers-all"]
 
 [[test]]
 name = "access_control_allow_credentials"
@@ -193,23 +220,43 @@ required-features = ["http", "headers-content-length", "headers-content-type"]
 
 [[test]]
 name = "bolero_fuzz"
+required-features = ["headers-all", "http"]
+
+[[test]]
+name = "http_api"
+path = "tests/http_api/main.rs"
+required-features = ["headers-all", "http"]
+
+[[test]]
+name = "http_core"
+path = "tests/http_core/main.rs"
+required-features = ["http"]
+
+[[test]]
+name = "core_api"
+path = "tests/core_api/main.rs"
 required-features = ["headers-all"]
 
 [[test]]
-name = "collection_traits"
-required-features = ["headers-all", "http"]
+name = "serde_api"
+path = "tests/serde_api/main.rs"
+required-features = ["headers-all", "serde"]
 
 [[test]]
 name = "conformance_api"
 required-features = ["headers-all"]
 
 [[test]]
-name = "content_type_identity"
-required-features = ["headers-content-type", "serde"]
+name = "conformance_api_http"
+required-features = ["headers-all", "http"]
 
 [[test]]
-name = "core_api"
-required-features = ["headers-all", "http"]
+name = "content_type_identity"
+required-features = ["headers-content-type"]
+
+[[test]]
+name = "content_type_identity_serde"
+required-features = ["headers-content-type", "serde"]
 
 [[test]]
 name = "cors_iteration"
@@ -217,6 +264,10 @@ required-features = ["headers-cors"]
 
 [[test]]
 name = "cors_tokens"
+required-features = ["headers-cors"]
+
+[[test]]
+name = "cors_tokens_http"
 required-features = ["headers-cors", "http"]
 
 [[test]]
@@ -225,17 +276,50 @@ required-features = ["headers-all"]
 
 [[test]]
 name = "documentation_examples"
-required-features = ["headers-all", "http"]
+required-features = ["headers-all"]
 
 [[test]]
 name = "duration_precision"
+required-features = ["headers-cors", "headers-cache-control", "headers-security"]
+
+[[test]]
+name = "duration_precision_http"
 required-features = ["headers-cors", "headers-cache-control", "headers-security", "http"]
 
 [[test]]
-name = "feature_boundaries"
+name = "feature_boundaries_range"
+required-features = ["headers-range"]
+
+[[test]]
+name = "feature_boundaries_cache_control"
+required-features = ["headers-cache-control"]
+
+[[test]]
+name = "feature_boundaries_content_length"
+required-features = ["headers-content-length"]
+
+[[test]]
+name = "feature_boundaries_conditional"
+required-features = ["headers-conditional"]
+
+[[test]]
+name = "feature_boundaries_etag"
+required-features = ["headers-etag"]
+
+[[test]]
+name = "feature_boundaries_set_cookie"
+required-features = ["headers-set-cookie"]
+
+[[test]]
+name = "feature_boundaries_user_agent"
+required-features = ["headers-user-agent"]
 
 [[test]]
 name = "field_lines_iteration"
+required-features = []
+
+[[test]]
+name = "field_lines_iteration_http"
 required-features = ["http"]
 
 [[test]]
@@ -243,36 +327,40 @@ name = "field_value_allocations"
 required-features = ["http"]
 
 [[test]]
-name = "metadata_errors"
-required-features = ["headers-all", "http", "serde"]
+name = "http_headers_serde_allocations"
+required-features = ["serde"]
 
 [[test]]
-name = "parser_boundaries"
-required-features = ["headers-all", "http"]
+name = "http_headers_user_agent_serde_allocations"
+required-features = ["serde", "headers-user-agent"]
 
 [[test]]
 name = "construction_errors"
 required-features = ["headers-range", "headers-cache-control", "headers-websocket"]
 
 [[test]]
-name = "list_and_token_boundaries"
-required-features = ["headers-all", "http", "serde"]
-
-[[test]]
-name = "header_contracts"
-required-features = ["headers-all", "http", "serde"]
-
-[[test]]
 name = "header_families"
 required-features = ["headers-all", "http"]
+
+[[test]]
+name = "content_length_http"
+required-features = ["headers-content-length", "http"]
+
+[[test]]
+name = "set_cookie_http"
+required-features = ["headers-set-cookie", "http"]
 
 [[test]]
 name = "host_debug"
 required-features = ["headers-negotiation"]
 
 [[test]]
-name = "host_origin_components"
-required-features = ["headers-negotiation", "headers-cors"]
+name = "host_components"
+required-features = ["headers-negotiation"]
+
+[[test]]
+name = "origin_components"
+required-features = ["headers-cors"]
 
 [[test]]
 name = "hsts_syntax"
@@ -280,14 +368,28 @@ required-features = ["headers-security"]
 
 [[test]]
 name = "http_map"
-required-features = ["headers-all", "http"]
+required-features = [
+    "headers-content-type",
+    "headers-negotiation",
+    "headers-set-cookie",
+    "headers-user-agent",
+    "http",
+]
 
 [[test]]
 name = "http_messages"
-required-features = ["headers-all", "http"]
+required-features = ["headers-user-agent", "http"]
+
+[[test]]
+name = "user_agent_http"
+required-features = ["headers-user-agent", "http"]
 
 [[test]]
 name = "location"
+required-features = ["headers-location"]
+
+[[test]]
+name = "location_http"
 required-features = ["headers-location", "http"]
 
 [[test]]
@@ -295,11 +397,19 @@ name = "moved_public_api"
 required-features = ["headers-all", "http"]
 
 [[test]]
+name = "authorization_api"
+required-features = ["headers-authorization"]
+
+[[test]]
 name = "negotiation_semantics"
-required-features = ["headers-negotiation", "http"]
+required-features = ["headers-negotiation"]
 
 [[test]]
 name = "negotiation_source_stability"
+required-features = ["headers-negotiation"]
+
+[[test]]
+name = "negotiation_http"
 required-features = ["headers-negotiation", "http"]
 
 [[test]]
@@ -308,11 +418,19 @@ required-features = ["headers-negotiation"]
 
 [[test]]
 name = "range_invariants"
+required-features = ["headers-range"]
+
+[[test]]
+name = "range_invariants_serde"
 required-features = ["headers-range", "serde"]
 
 [[test]]
 name = "raw_source_validation"
-required-features = ["headers-all", "http"]
+required-features = ["headers-all"]
+
+[[test]]
+name = "raw_source_validation_http"
+required-features = ["headers-authorization", "headers-set-cookie", "http"]
 
 [[test]]
 name = "response_failures"
@@ -324,23 +442,50 @@ required-features = ["http", "headers-websocket"]
 
 [[test]]
 name = "serde"
-required-features = ["headers-all", "serde", "http"]
+required-features = ["headers-all", "serde"]
+
+[[test]]
+name = "serde_core"
+required-features = ["serde"]
+
+[[test]]
+name = "serde_http"
+required-features = ["http", "serde"]
 
 [[test]]
 name = "source_limits"
-required-features = ["headers-all", "http"]
+required-features = ["headers-all"]
 
 [[test]]
 name = "support_api"
-required-features = ["headers-all", "http"]
 
 [[test]]
 name = "typed_tokens"
-required-features = ["headers-negotiation", "http"]
+required-features = ["headers-negotiation"]
 
 [[test]]
 name = "websocket_source_limits"
+required-features = ["headers-websocket"]
+
+[[test]]
+name = "websocket_source_limits_http"
 required-features = ["headers-websocket", "http"]
+
+[[test]]
+name = "error_and_encoded_values"
+required-features = []
+
+[[test]]
+name = "field_value_text"
+required-features = []
+
+[[test]]
+name = "field_value_text_http"
+required-features = ["http"]
+
+[[test]]
+name = "foundational_api"
+required-features = []
 
 # >>> anvil-managed: anvil-lints
 [lints]

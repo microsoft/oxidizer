@@ -42,10 +42,8 @@ pub(crate) type Dispatched<M> = (ActorRef<M>, Thread, JoinHandle<Unaware<LoopExi
 
 /// Default capacity of an actor mailbox.
 ///
-/// The mailbox allocates room for messages only as they queue up, so this
-/// limit costs memory only in an actor whose mailbox fills. 64 lets a sender
-/// run ahead of a busy actor before it waits, and it is the default of other
-/// bounded actor mailboxes, such as the kameo actor library.
+/// Senders can queue a short burst of messages before they must wait for
+/// space. See [Why limit the message queue by default?](https://github.com/microsoft/oxidizer/blob/main/crates/enactor/docs/design.md#why-limit-the-message-queue-by-default).
 const DEFAULT_CAPACITY: NonZeroUsize = NonZeroUsize::new(64).expect("literal is non-zero");
 
 /// Spawns actors onto the workers of an Arty runtime.
@@ -108,6 +106,19 @@ impl ActorSystem {
     /// Actors that you spawn without a thread run on the worker of `cx`.
     /// Mailboxes hold 64 messages until you call
     /// [`with_capacity`](Self::with_capacity).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use enactor::ActorSystem;
+    ///
+    /// #[arty::main]
+    /// async fn main(cx: arty::task::Context) {
+    ///     let system = ActorSystem::new(&cx);
+    ///
+    ///     assert_eq!(system.capacity().get(), 64);
+    /// }
+    /// ```
     #[must_use]
     pub fn new(cx: &TaskContext) -> Self {
         Self {
@@ -180,6 +191,19 @@ impl ActorSystem {
     }
 
     /// Returns the mailbox capacity that spawns from this system use.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::num::NonZeroUsize;
+    /// # use enactor::ActorSystem;
+    /// // Give a batch actor twice the usual mailbox.
+    /// fn batch_capacity(system: &ActorSystem) -> NonZeroUsize {
+    ///     system
+    ///         .capacity()
+    ///         .saturating_mul(NonZeroUsize::new(2).expect("2 is not zero"))
+    /// }
+    /// ```
     #[must_use]
     pub const fn capacity(&self) -> NonZeroUsize {
         self.capacity
@@ -200,7 +224,33 @@ impl ActorSystem {
     ///
     /// Arty records the source location of this call for the actor task.
     ///
-    /// See the [`ActorSystem`] example.
+    /// # Examples
+    ///
+    /// ```
+    /// use enactor::{Actor, ActorSystem, Context, Reply};
+    ///
+    /// struct Print(String, Reply<()>);
+    /// struct Printer;
+    ///
+    /// impl Actor for Printer {
+    ///     type Message = Print;
+    ///
+    ///     async fn handle(&mut self, Print(line, done): Print, _ctx: &mut Context<Print>) {
+    ///         println!("{line}");
+    ///         let _ = done.send(());
+    ///     }
+    /// }
+    ///
+    /// #[arty::main]
+    /// async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    ///     let printer = ActorSystem::new(&cx).spawn(Printer);
+    ///
+    ///     // The printer replies after it prints the line.
+    ///     printer.ask_with("hello".to_owned(), Print).await?;
+    ///     printer.stop().await?;
+    ///     Ok(())
+    /// }
+    /// ```
     #[track_caller]
     pub fn spawn<A>(&self, actor: A) -> ActorRef<A::Message>
     where
@@ -213,17 +263,16 @@ impl ActorSystem {
     /// system is bound to.
     ///
     /// `make` runs inside the actor task, before [`Actor::on_start`] and before
-    /// the actor gets any message. Only `data` and `make` move to the worker,
-    /// so the actor need not be [`Send`]. Use this method for an actor with
+    /// the actor gets any message. The actor need not be [`Send`] because
+    /// `make` creates it on that worker. Use this method for an actor with
     /// state that cannot move between threads, such as an `Rc`, or with state
     /// that belongs to one worker, such as Arty I/O. If `make` panics, the
     /// actor ends with [`ActorExit::Panicked`].
     ///
-    /// `make` is a plain function, not a closure, so it cannot capture state.
-    /// Put everything that it needs in `data`, for example a clone of the Arty
-    /// task context or of an [`ActorSystem`]. A closure that captures nothing
-    /// converts to a function. The actor runs on the worker that this system
-    /// is bound to, so Arty does not relocate `data`.
+    /// `make` is a function pointer. You can pass a function or a closure
+    /// that captures nothing. Pass any values it needs in `data`, for example
+    /// a clone of the Arty task context. The actor runs on the worker that
+    /// this system is bound to, so Arty does not relocate `data`.
     ///
     /// To put the actor on another worker, use [`ActorBuilder::spawn_with`],
     /// which also explains why this method takes data and a function.
@@ -286,6 +335,27 @@ impl ActorSystem {
     /// Use it to set the worker thread, the mailbox capacity, a message stream,
     /// or a supervisor. A builder spawn returns a [`SpawnedActor`], which can also wait for
     /// the actor to end.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use enactor::{Actor, ActorSystem, Context};
+    ///
+    /// struct Job;
+    ///
+    /// impl Actor for Job {
+    ///     type Message = u32;
+    ///
+    ///     async fn handle(&mut self, _step: u32, _ctx: &mut Context<u32>) {}
+    /// }
+    ///
+    /// #[arty::main]
+    /// async fn main(cx: arty::task::Context) {
+    ///     let job = ActorSystem::new(&cx).builder().spawn(Job);
+    ///
+    ///     println!("job {} runs on {:?}", job.id(), job.thread());
+    /// }
+    /// ```
     #[must_use]
     pub const fn builder(&self) -> ActorBuilder<'_> {
         ActorBuilder::new(self)
@@ -436,9 +506,9 @@ impl ActorSystem {
     #[track_caller]
     pub(crate) fn spawn_internal_task<D, F, R>(&self, thread: Option<Thread>, data: D, run: fn(D) -> F) -> (Thread, JoinHandle<R>)
     where
-        D: ThreadAware + Send + 'static,
+        D: ThreadAware + 'static,
         F: Future<Output = R> + 'static,
-        R: ThreadAware + Send + 'static,
+        R: ThreadAware + 'static,
     {
         let thread = thread.unwrap_or_else(|| self.cx.thread().clone());
         let scheduler = self.cx.scheduler();
@@ -476,10 +546,8 @@ where
     let (exit, supervisor, notify) = data.into_inner();
     let notice = notify(exit.await);
 
-    if let Err(closed) = supervisor.tell(notice).await {
-        // The supervisor mailbox is closed, so no actor is left to read the notice.
-        drop(closed);
-    }
+    // The supervisor can stop before the actor, so a failed send is not an error.
+    let _ = supervisor.tell(notice).await;
 }
 
 async fn run_end_report<E>(data: Unaware<(E, Supervisor)>)
@@ -507,11 +575,10 @@ where
     let (mut inbox, make, actor_ref, supervisor) = local.into_inner();
     let mut actor = make(data);
     let actor: &mut A = actor.borrow_mut();
-    let timers = inbox.timer_starter(system.clock().clone());
-    let mut ctx = Context::new(actor_ref, system, timers);
+    let mut ctx = Context::new(actor_ref, system);
 
     actor.on_start(&mut ctx);
-    ctx.apply(&inbox);
+    ctx.apply(&mut inbox);
     if let Some(supervisor) = supervisor {
         supervisor.send(ActorEvent::Started).await;
     }
@@ -519,7 +586,7 @@ where
     while let Some(message) = inbox.recv().await {
         actor.handle(message, &mut ctx).await;
         // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "A stop from ctx.stop() then never reaches the inbox, so context_stop_reports_stopped waits forever for the exit of the actor.")]
-        ctx.apply(&inbox);
+        ctx.apply(&mut inbox);
     }
 
     let exit = inbox.exit();

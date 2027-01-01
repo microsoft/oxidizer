@@ -32,7 +32,7 @@ use super::{ComponentRanges, UriAuthority};
 /// let location = LocationOwned::try_from("https://example.com/a%2Fb?#")?;
 /// let uri = location.uri_reference();
 /// assert_eq!(uri.scheme(), Some("https"));
-/// assert_eq!(uri.authority().unwrap().host(), "example.com");
+/// assert_eq!(uri.authority().map(|auth| auth.host()), Some("example.com"));
 /// assert_eq!(uri.path(), "/a%2Fb");
 /// assert_eq!(uri.query(), Some(""));
 /// assert_eq!(uri.fragment(), Some(""));
@@ -130,5 +130,12 @@ impl Hash for UriReference<'_> {
 impl fmt::Debug for UriReference<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("UriReference").field("redacted", &true).finish_non_exhaustive()
+    }
+}
+
+impl AsRef<str> for UriReference<'_> {
+    #[inline]
+    fn as_ref(&self) -> &str {
+        self.text
     }
 }
