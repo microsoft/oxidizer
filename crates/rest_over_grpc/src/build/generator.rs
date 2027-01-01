@@ -113,6 +113,14 @@ impl Generator {
     /// Renders all collected services, returning the top-level `Transcoder`
     /// code and one [`GeneratedOutput`] per service.
     ///
+    /// When tonic bridge generation is enabled via
+    /// [`GeneratorBuilder::emit_tonic_bridge`] and at least one service is
+    /// present, the top-level stream includes `Transcoder::from_tonic` and its
+    /// builder. Callers assembling the returned streams manually must include
+    /// each [`GeneratedOutput::tonic_bridge`] alongside its service trait, or
+    /// disable tonic output with `emit_tonic_bridge(false)` for REST-only
+    /// builds.
+    ///
     /// Each optional OpenAPI document is rendered independently. Use
     /// [`write`](Self::write) to combine services and check module-wide conflicts.
     ///
@@ -167,7 +175,7 @@ impl Generator {
                 )
             })
             .collect();
-        let transcoder = generate_transcoder(&self.services);
+        let transcoder = generate_transcoder(&self.services, options.emit_tonic);
         Ok((transcoder, outputs))
     }
 

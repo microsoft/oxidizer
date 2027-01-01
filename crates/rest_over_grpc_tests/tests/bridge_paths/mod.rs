@@ -93,3 +93,30 @@ fn descriptor_dispatches_across_packages_and_escaped_traits() {
         serde_json::json!({"value": "keyword"})
     );
 }
+
+#[test]
+fn from_tonic_multi_service_with_guard_enforces_auth_on_both_services() {
+    let dispatcher = descriptor::Transcoder::from_tonic((Handler("cross"), Handler("keyword"))).with_guard(super::authenticated);
+
+    for (method, path) in [("GET", "/v1/cross-state/ACTIVE"), ("POST", "/v1/keyword-service")] {
+        let rejected = unary(block_on(dispatcher.transcode(method, path, http::HeaderMap::new(), b"")));
+        assert_eq!(rejected.status(), http::StatusCode::UNAUTHORIZED, "{path}");
+    }
+
+    let mut authed = http::HeaderMap::new();
+    authed.insert(http::header::AUTHORIZATION, http::HeaderValue::from_static("Bearer trusted"));
+
+    let first = unary(block_on(dispatcher.transcode("GET", "/v1/cross-state/ACTIVE", authed.clone(), b"")));
+    assert_eq!(first.status(), http::StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(first.body()).unwrap(),
+        serde_json::json!({"value": "cross", "state": "ACTIVE"})
+    );
+
+    let second = unary(block_on(dispatcher.transcode("POST", "/v1/keyword-service", authed, b"")));
+    assert_eq!(second.status(), http::StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(second.body()).unwrap(),
+        serde_json::json!({"value": "keyword"})
+    );
+}

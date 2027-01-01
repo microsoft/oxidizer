@@ -5437,6 +5437,7 @@ dependencies = [
  "serde",
  "serde_json",
  "smallvec",
+ "static_assertions",
  "syn 3.0.9",
  "tempfile",
  "tokio",
