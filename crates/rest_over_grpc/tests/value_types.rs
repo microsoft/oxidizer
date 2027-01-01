@@ -2,11 +2,19 @@
 // Licensed under the MIT License.
 
 //! Integration tests for the always-available value types: [`Code`],
-//! [`Status`], and [`HttpResponse`].
+//! [`Context`], [`Status`], and [`HttpResponse`].
 
-use http::{HeaderMap, HeaderValue, StatusCode, header};
-use rest_over_grpc::handling::{Code, Status};
+use core::panic::{RefUnwindSafe, UnwindSafe};
+
+use http::{Extensions, HeaderMap, HeaderValue, StatusCode, header};
+use rest_over_grpc::handling::{Code, Context, Status};
 use rest_over_grpc::transcoding::HttpResponse;
+use static_assertions::assert_not_impl_any;
+
+// Context carries an opaque `http::Extensions` map whose values have no
+// unwind-safety guarantee, so `Context` must stay `!UnwindSafe` and
+// `!RefUnwindSafe`.
+assert_not_impl_any!(Context: UnwindSafe, RefUnwindSafe);
 
 #[test]
 fn code_i32_round_trips() {
@@ -233,4 +241,26 @@ fn into_http_strips_framing_headers_set_directly_on_the_response() {
     assert!(!http.headers().contains_key("x-secret"));
     assert_eq!(http.headers()[header::ETAG], "\"v1\"");
     assert_eq!(http.headers()[header::CONTENT_TYPE], "application/json");
+}
+
+#[test]
+fn context_request_extensions_round_trip_mutate_and_take() {
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct PeerId(&'static str);
+
+    let empty = Context::new(HeaderMap::new());
+    assert!(empty.request_extensions().is_empty());
+
+    let mut extensions = Extensions::new();
+    extensions.insert(PeerId("alice"));
+    let mut cx = Context::new(HeaderMap::new()).with_request_extensions(extensions);
+    assert_eq!(cx.request_extensions().get::<PeerId>(), Some(&PeerId("alice")));
+
+    cx.request_extensions_mut().insert(99u32);
+    assert_eq!(cx.request_extensions().get::<u32>(), Some(&99));
+
+    let taken = cx.take_request_extensions();
+    assert_eq!(taken.get::<PeerId>(), Some(&PeerId("alice")));
+    assert_eq!(taken.get::<u32>(), Some(&99));
+    assert!(cx.request_extensions().is_empty());
 }

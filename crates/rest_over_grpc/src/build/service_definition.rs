@@ -2441,6 +2441,10 @@ where
         assert_eq!(actual, expected);
     }
 
+    // Intentional codegen-snapshot tradeoff: exact pretty-printed output
+    // assertions pin the generated builder API, trait bounds, doc comments,
+    // and single-/multi-service token layout against accidental regressions
+    // (including the full `generate_transcoder` concatenation check below).
     #[test]
     #[expect(
         clippy::too_many_lines,

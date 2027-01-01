@@ -432,17 +432,9 @@ pub(crate) fn strip_uncontrolled_response_headers(headers: &mut HeaderMap) {
 
 #[cfg(test)]
 mod tests {
-    use core::panic::{RefUnwindSafe, UnwindSafe};
-
     use http::header;
-    use static_assertions::assert_not_impl_any;
 
     use super::*;
-
-    // Context carries an opaque `http::Extensions` map whose values have no
-    // unwind-safety guarantee, so `Context` must stay `!UnwindSafe` and
-    // `!RefUnwindSafe`.
-    assert_not_impl_any!(Context: UnwindSafe, RefUnwindSafe);
 
     #[test]
     fn new_starts_with_empty_response_headers() {
@@ -548,27 +540,5 @@ mod tests {
         cx.insert_response_header(header::LOCATION, HeaderValue::from_static("/x"));
         let headers = cx.into_response_headers();
         assert_eq!(headers.get(header::LOCATION).unwrap(), "/x");
-    }
-
-    #[test]
-    fn request_extensions_round_trip_mutate_and_take() {
-        #[derive(Clone, Debug, PartialEq, Eq)]
-        struct PeerId(&'static str);
-
-        let empty = Context::new(HeaderMap::new());
-        assert!(empty.request_extensions().is_empty());
-
-        let mut extensions = Extensions::new();
-        extensions.insert(PeerId("alice"));
-        let mut cx = Context::new(HeaderMap::new()).with_request_extensions(extensions);
-        assert_eq!(cx.request_extensions().get::<PeerId>(), Some(&PeerId("alice")));
-
-        cx.request_extensions_mut().insert(99u32);
-        assert_eq!(cx.request_extensions().get::<u32>(), Some(&99));
-
-        let taken = cx.take_request_extensions();
-        assert_eq!(taken.get::<PeerId>(), Some(&PeerId("alice")));
-        assert_eq!(taken.get::<u32>(), Some(&99));
-        assert!(cx.request_extensions().is_empty());
     }
 }
